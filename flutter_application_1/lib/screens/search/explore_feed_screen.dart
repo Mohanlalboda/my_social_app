@@ -1,8 +1,10 @@
 // lib/screens/search/explore_feed_screen.dart
 
 import 'package:flutter/material.dart';
+import 'package:flutter/cupertino.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:google_fonts/google_fonts.dart';
 
 import '../home/widgets/home_reel_card.dart';
 import '../home/widgets/home_post_card.dart';
@@ -12,7 +14,6 @@ import '../../widgets/my_native_ad_widget.dart';
 class ExploreFeedScreen extends StatefulWidget {
   final List<dynamic> allDocs;
   final int initialIndex;
-  // 🌟 parent నుండి కొత్త లిస్ట్ తెచ్చుకునే ఫంక్షన్
   final Future<List<dynamic>> Function()? onLoadMore;
 
   const ExploreFeedScreen({
@@ -47,8 +48,10 @@ class _ExploreFeedScreenState extends State<ExploreFeedScreen> {
   }
 
   void _updateViewCount(int index) {
-    if (index >= _localDocs.length) return;
-    var item = _localDocs[index];
+    if (_localDocs.isEmpty) return;
+    int safeIndex = index % _localDocs.length;
+
+    var item = _localDocs[safeIndex];
     Map<String, dynamic> docData;
     String docId = '';
 
@@ -86,28 +89,42 @@ class _ExploreFeedScreenState extends State<ExploreFeedScreen> {
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final textColor = isDark ? Colors.white : Colors.black;
 
     return Scaffold(
-      backgroundColor: isDark ? Colors.black : Colors.grey[200],
+      backgroundColor: isDark ? Colors.black : Colors.white,
       appBar: AppBar(
-        title: const Text(
+        title: Text(
           'Explore',
-          style: TextStyle(fontWeight: FontWeight.bold),
+          style: GoogleFonts.inter(
+            fontWeight: FontWeight.w700,
+            fontSize: 17,
+            color: textColor,
+          ),
         ),
+        centerTitle: true,
         backgroundColor: isDark ? Colors.black : Colors.white,
-        iconTheme: IconThemeData(color: isDark ? Colors.white : Colors.black),
-        elevation: 0.5,
+        elevation: 0,
+        leading: GestureDetector(
+          onTap: () => Navigator.pop(context),
+          child: Icon(CupertinoIcons.back, color: textColor, size: 28),
+        ),
+        bottom: PreferredSize(
+          preferredSize: const Size.fromHeight(1.0),
+          child: Container(
+            color: Colors.grey.withValues(alpha: 0.1),
+            height: 1.0,
+          ),
+        ),
       ),
       body: PageView.builder(
         scrollDirection: Axis.vertical,
         controller: _pageController,
-        itemCount: _localDocs.length,
         onPageChanged: (index) async {
           if (!mounted) return;
           setState(() => _currentIndex = index);
           _updateViewCount(index);
 
-          // 12వ పోస్ట్ కి యాడ్ రూల్
           if (index > 0 &&
               index % 12 == 0 &&
               !_shownInterstitialIndices.contains(index)) {
@@ -116,7 +133,6 @@ class _ExploreFeedScreenState extends State<ExploreFeedScreen> {
             AdHelper.loadInterstitial();
           }
 
-          // 🌟 THE FIX: ఎండ్ కి వస్తున్నప్పుడు (చివరి 3 పోస్టుల ముందే) ఆటోమేటిక్ గా కొత్త 12 పోస్టులను వెనక నుండి లాగి లిస్ట్ కి అతికిస్తుంది!
           if (index >= _localDocs.length - 3 &&
               !_isLoadingMore &&
               widget.onLoadMore != null) {
@@ -124,7 +140,6 @@ class _ExploreFeedScreenState extends State<ExploreFeedScreen> {
             List<dynamic> newItems = await widget.onLoadMore!();
             if (newItems.isNotEmpty && mounted) {
               setState(() {
-                // పాత వాటికి డూప్లికేట్స్ లేకుండా కొత్తవి కలుపుతున్నాం
                 for (var item in newItems) {
                   String newId = (item is DocumentSnapshot)
                       ? item.id
@@ -144,9 +159,10 @@ class _ExploreFeedScreenState extends State<ExploreFeedScreen> {
           }
         },
         itemBuilder: (context, index) {
-          if (index >= _localDocs.length) return const SizedBox();
+          if (_localDocs.isEmpty) return const SizedBox();
 
-          var item = _localDocs[index];
+          int safeIndex = index % _localDocs.length;
+          var item = _localDocs[safeIndex];
           Map<String, dynamic> data;
           String docId = '';
 
@@ -177,11 +193,11 @@ class _ExploreFeedScreenState extends State<ExploreFeedScreen> {
             );
           } else {
             itemWidget = SingleChildScrollView(
+              physics: const BouncingScrollPhysics(),
               child: HomePostCard(postData: data, postId: docId),
             );
           }
 
-          // 5వ పోస్ట్ కి నేటివ్ యాడ్ రూల్
           if (index > 0 && index % 5 == 0) {
             return Column(
               children: [

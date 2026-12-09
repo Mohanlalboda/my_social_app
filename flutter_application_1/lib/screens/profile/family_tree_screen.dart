@@ -5,11 +5,13 @@ import 'dart:async';
 import 'dart:io';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/cupertino.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:firebase_storage/firebase_storage.dart';
 import 'package:uuid/uuid.dart';
+import 'package:google_fonts/google_fonts.dart';
 
 class FamilyTreeScreen extends StatefulWidget {
   final String userId;
@@ -26,7 +28,7 @@ class _FamilyTreeScreenState extends State<FamilyTreeScreen> {
   Map<String, Map<String, dynamic>> _familyNodes = {};
   bool _isLoading = true;
 
-  final double _canvasSize = 5000.0;
+  final double _canvasSize = 6000.0;
   final double _nodeWidth = 140.0;
   final double _nodeHeight = 160.0;
 
@@ -48,7 +50,6 @@ class _FamilyTreeScreenState extends State<FamilyTreeScreen> {
     super.dispose();
   }
 
-  // 🌳 1. ఫైర్‌బేస్ నుండి వంశవృక్షం డేటా లోడ్ చేయడం
   Future<void> _loadFamilyTree() async {
     if (!mounted) return;
     setState(() => _isLoading = true);
@@ -57,18 +58,20 @@ class _FamilyTreeScreenState extends State<FamilyTreeScreen> {
       var snap = await _firestore
           .collection('users')
           .doc(widget.userId)
-          .collection('family_tree')
+          .collection('family_tree_v2')
           .get();
 
       Map<String, Map<String, dynamic>> tempNodes = {};
+      bool hasRoot = false;
+
       for (var doc in snap.docs) {
         var data = doc.data();
         data['docId'] = doc.id;
-        String key = "${data['x']}_${data['y']}";
-        tempNodes[key] = data;
+        tempNodes[doc.id] = data;
+        if (data['isRoot'] == true) hasRoot = true;
       }
 
-      if (tempNodes.isEmpty || !tempNodes.containsKey("0_0")) {
+      if (tempNodes.isEmpty || !hasRoot) {
         var userDoc = await _firestore
             .collection('users')
             .doc(widget.userId)
@@ -80,11 +83,14 @@ class _FamilyTreeScreenState extends State<FamilyTreeScreen> {
               userData['profilePic'] ?? userData['profilePicture'] ?? "";
 
           var initialNode = {
+            'docId': 'root_me',
             'name': name,
             'profilePic': pic,
-            'relation': 'Root (నేను)',
+            'relation': 'Me (నేను)',
             'x': 0,
             'y': 0,
+            'linkedTo': '',
+            'isRoot': true,
             'isAppUser': true,
             'appUid': widget.userId,
           };
@@ -92,10 +98,70 @@ class _FamilyTreeScreenState extends State<FamilyTreeScreen> {
           await _firestore
               .collection('users')
               .doc(widget.userId)
-              .collection('family_tree')
+              .collection('family_tree_v2')
               .doc('root_me')
               .set(initialNode);
-          tempNodes["0_0"] = initialNode;
+          tempNodes['root_me'] = initialNode;
+        }
+      }
+
+      List<Map<String, dynamic>> appUserNodes = tempNodes.values
+          .where(
+            (n) =>
+                n['isAppUser'] == true &&
+                n['appUid'] != null &&
+                n['appUid'].toString().isNotEmpty &&
+                n['appUid'] != widget.userId,
+          )
+          .toList();
+
+      for (var linkedUser in appUserNodes) {
+        try {
+          String friendUid = linkedUser['appUid'];
+          var friendSnap = await _firestore
+              .collection('users')
+              .doc(friendUid)
+              .collection('family_tree_v2')
+              .get();
+
+          Map<String, dynamic>? friendRoot;
+          List<Map<String, dynamic>> friendOthers = [];
+          Map<String, String> idMapping = {};
+
+          for (var doc in friendSnap.docs) {
+            var d = doc.data();
+            String originalDocId = doc.id;
+
+            if (d['isRoot'] == true) {
+              friendRoot = d;
+              idMapping[originalDocId] = linkedUser['docId'];
+            } else {
+              d['docId'] = "merged_${linkedUser['docId']}_$originalDocId";
+              d['isMergedNode'] = true;
+              d['mergedFromName'] = linkedUser['name'];
+              idMapping[originalDocId] = d['docId'];
+              friendOthers.add(d);
+            }
+          }
+
+          if (friendRoot != null) {
+            int offsetX = linkedUser['x'] - friendRoot['x'];
+            int offsetY = linkedUser['y'] - friendRoot['y'];
+
+            for (var fNode in friendOthers) {
+              fNode['x'] = (fNode['x'] as int) + offsetX;
+              fNode['y'] = (fNode['y'] as int) + offsetY;
+
+              String oldLinkedTo = fNode['linkedTo'] ?? '';
+              if (idMapping.containsKey(oldLinkedTo)) {
+                fNode['linkedTo'] = idMapping[oldLinkedTo];
+              }
+
+              tempNodes[fNode['docId']] = fNode;
+            }
+          }
+        } catch (e) {
+          debugPrint("Merge error for ${linkedUser['name']}: $e");
         }
       }
 
@@ -111,17 +177,54 @@ class _FamilyTreeScreenState extends State<FamilyTreeScreen> {
     }
   }
 
-  // ➕ 2. కొత్త ఫ్యామిలీ మెంబర్ ని యాడ్ చేసే డైలాగ్ బాక్స్
-  void _showAddMemberDialog(int x, int y) {
-    final nameController = TextEditingController();
-    String relationType = "Father";
+  Map<String, int> _findEmptyPosition(int targetX, int targetY) {
+    int checkX = targetX;
+
+    bool isTaken(int cx, int cy) {
+      for (var node in _familyNodes.values) {
+        if (node['x'] == cx && node['y'] == cy) return true;
+      }
+      return false;
+    }
+
+    int step = 1;
+    while (isTaken(checkX, targetY)) {
+      checkX = targetX + (step.isEven ? (step ~/ 2) : -(step ~/ 2));
+      step++;
+    }
+    return {'x': checkX, 'y': targetY};
+  }
+
+  void _showMasterAddDialog() {
+    if (_familyNodes.isEmpty) return;
+
+    var myOriginalNodes = _familyNodes.values
+        .where((n) => n['isMergedNode'] != true)
+        .toList();
+
+    String selectedReferenceId = myOriginalNodes.firstWhere(
+      (n) => n['isRoot'] == true,
+      orElse: () => myOriginalNodes.first,
+    )['docId'];
+
+    String category = "Parent";
+    String relationLabel = "Father (నాన్న)";
     bool isSearchMode = true;
 
     String searchQuery = "";
     List<DocumentSnapshot> searchResults = [];
     Map<String, dynamic>? selectedSearchUser;
-
     File? manualImage;
+    final nameController = TextEditingController();
+
+    List<String> getRelationOptions(String cat) {
+      if (cat == "Parent") return ["Father (నాన్న)", "Mother (అమ్మ)"];
+      if (cat == "Sibling")
+        return ["Brother (అన్న/తమ్ముడు)", "Sister (అక్క/చెల్లి)"];
+      if (cat == "Spouse") return ["Husband (భర్త)", "Wife (భార్య)"];
+      if (cat == "Child") return ["Son (కొడుకు)", "Daughter (కూతురు)"];
+      return ["Other"];
+    }
 
     showDialog(
       context: context,
@@ -130,75 +233,163 @@ class _FamilyTreeScreenState extends State<FamilyTreeScreen> {
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(20),
           ),
-          title: const Text(
-            "🌳 Add Family Member",
-            style: TextStyle(fontWeight: FontWeight.bold),
+          title: Text(
+            "Add Relation 🌳",
+            style: GoogleFonts.inter(
+              fontWeight: FontWeight.bold,
+              fontSize: 18,
+              color: Colors.green.shade800,
+            ),
           ),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                DropdownButton<String>(
-                  value: relationType,
-                  isExpanded: true,
-                  items: const [
-                    DropdownMenuItem(
-                      value: "Father",
-                      child: Text("Father (నాన్న)"),
+                const Text(
+                  "Related To (ఎవరికి బంధువు?)",
+                  style: TextStyle(fontSize: 12, color: Colors.grey),
+                ),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  decoration: BoxDecoration(
+                    border: Border.all(color: Colors.grey.shade400),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: DropdownButton<String>(
+                    value: selectedReferenceId,
+                    isExpanded: true,
+                    underline: const SizedBox(),
+                    items: myOriginalNodes.map((node) {
+                      return DropdownMenuItem<String>(
+                        value: node['docId'],
+                        child: Text("${node['name']} (${node['relation']})"),
+                      );
+                    }).toList(),
+                    onChanged: (val) {
+                      if (val != null)
+                        setModalState(() => selectedReferenceId = val);
+                    },
+                  ),
+                ),
+                const SizedBox(height: 15),
+
+                Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            "Type",
+                            style: TextStyle(fontSize: 12, color: Colors.grey),
+                          ),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                            decoration: BoxDecoration(
+                              border: Border.all(color: Colors.grey.shade400),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: DropdownButton<String>(
+                              value: category,
+                              isExpanded: true,
+                              underline: const SizedBox(),
+                              items: const [
+                                DropdownMenuItem(
+                                  value: "Parent",
+                                  child: Text("Parent"),
+                                ),
+                                DropdownMenuItem(
+                                  value: "Sibling",
+                                  child: Text("Sibling"),
+                                ),
+                                DropdownMenuItem(
+                                  value: "Spouse",
+                                  child: Text("Spouse"),
+                                ),
+                                DropdownMenuItem(
+                                  value: "Child",
+                                  child: Text("Child"),
+                                ),
+                              ],
+                              onChanged: (val) {
+                                if (val != null) {
+                                  setModalState(() {
+                                    category = val;
+                                    relationLabel = getRelationOptions(
+                                      val,
+                                    ).first;
+                                  });
+                                }
+                              },
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
-                    DropdownMenuItem(
-                      value: "Mother",
-                      child: Text("Mother (అమ్మ)"),
-                    ),
-                    DropdownMenuItem(
-                      value: "Brother",
-                      child: Text("Brother (అన్న/తమ్ముడు)"),
-                    ),
-                    DropdownMenuItem(
-                      value: "Sister",
-                      child: Text("Sister (అక్క/చెల్లి)"),
-                    ),
-                    DropdownMenuItem(
-                      value: "Spouse",
-                      child: Text("Spouse (భార్య/భర్త)"),
-                    ),
-                    DropdownMenuItem(
-                      value: "Child",
-                      child: Text("Child (కొడుకు/కూతురు)"),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            "Exact Relation",
+                            style: TextStyle(fontSize: 12, color: Colors.grey),
+                          ),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                            decoration: BoxDecoration(
+                              border: Border.all(color: Colors.grey.shade400),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: DropdownButton<String>(
+                              value: relationLabel,
+                              isExpanded: true,
+                              underline: const SizedBox(),
+                              items: getRelationOptions(category)
+                                  .map(
+                                    (e) => DropdownMenuItem(
+                                      value: e,
+                                      child: Text(
+                                        e,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                  )
+                                  .toList(),
+                              onChanged: (val) {
+                                if (val != null)
+                                  setModalState(() => relationLabel = val);
+                              },
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   ],
-                  onChanged: (val) {
-                    if (val != null) setModalState(() => relationType = val);
-                  },
                 ),
                 const SizedBox(height: 15),
 
                 Wrap(
                   spacing: 10.0,
-                  runSpacing: 8.0,
-                  alignment: WrapAlignment.center,
                   children: [
                     ChoiceChip(
-                      label: const Text(
-                        "Search App User 🔍",
-                        style: TextStyle(fontSize: 12),
-                      ),
+                      label: const Text("Search App User 🔍"),
                       selected: isSearchMode,
+                      selectedColor: Colors.green.shade100,
                       onSelected: (val) =>
                           setModalState(() => isSearchMode = true),
                     ),
                     ChoiceChip(
-                      label: const Text(
-                        "Manual Entry 📝",
-                        style: TextStyle(fontSize: 12),
-                      ),
+                      label: const Text("Manual Entry 📝"),
                       selected: !isSearchMode,
+                      selectedColor: Colors.green.shade100,
                       onSelected: (val) =>
                           setModalState(() => isSearchMode = false),
                     ),
                   ],
                 ),
-                const Divider(height: 25),
+                const Divider(height: 20),
 
                 if (isSearchMode) ...[
                   TextField(
@@ -229,7 +420,7 @@ class _FamilyTreeScreenState extends State<FamilyTreeScreen> {
                   const SizedBox(height: 10),
                   if (selectedSearchUser != null)
                     Card(
-                      color: Colors.blue.shade50,
+                      color: Colors.green.shade50,
                       child: ListTile(
                         leading: CircleAvatar(
                           backgroundImage: NetworkImage(
@@ -238,13 +429,7 @@ class _FamilyTreeScreenState extends State<FamilyTreeScreen> {
                                 '',
                           ),
                         ),
-                        title: Text(
-                          selectedSearchUser!['username'] ?? '',
-                          style: const TextStyle(
-                            fontWeight: FontWeight.bold,
-                            color: Colors.black87,
-                          ),
-                        ),
+                        title: Text(selectedSearchUser!['username'] ?? ''),
                         trailing: IconButton(
                           icon: const Icon(Icons.close, color: Colors.red),
                           onPressed: () =>
@@ -253,7 +438,7 @@ class _FamilyTreeScreenState extends State<FamilyTreeScreen> {
                       ),
                     ),
                   SizedBox(
-                    height: searchResults.isEmpty ? 0 : 150,
+                    height: searchResults.isEmpty ? 0 : 120,
                     child: ListView.builder(
                       itemCount: searchResults.length,
                       itemBuilder: (context, i) {
@@ -298,11 +483,7 @@ class _FamilyTreeScreenState extends State<FamilyTreeScreen> {
                           ? FileImage(manualImage!)
                           : null,
                       child: manualImage == null
-                          ? const Icon(
-                              Icons.add_a_photo,
-                              size: 28,
-                              color: Colors.grey,
-                            )
+                          ? const Icon(Icons.add_a_photo, color: Colors.grey)
                           : null,
                     ),
                   ),
@@ -325,7 +506,7 @@ class _FamilyTreeScreenState extends State<FamilyTreeScreen> {
             ),
             ElevatedButton(
               style: ElevatedButton.styleFrom(
-                backgroundColor: Colors.blueAccent,
+                backgroundColor: Colors.green.shade600,
               ),
               onPressed: () async {
                 String finalName = "";
@@ -345,7 +526,6 @@ class _FamilyTreeScreenState extends State<FamilyTreeScreen> {
                 } else {
                   finalName = nameController.text.trim();
                   if (finalName.isEmpty) return;
-
                   if (manualImage != null) {
                     try {
                       String imgId = const Uuid().v1();
@@ -356,33 +536,55 @@ class _FamilyTreeScreenState extends State<FamilyTreeScreen> {
                           .putFile(manualImage!);
                       finalPic = await snap.ref.getDownloadURL();
                     } catch (e) {
-                      debugPrint("Storage Upload Fail: $e");
+                      debugPrint("Upload Fail: $e");
                     }
                   }
                 }
 
                 Navigator.pop(ctx);
+                setState(() => _isLoading = true);
 
+                var refNode = _familyNodes[selectedReferenceId]!;
+                int targetX = refNode['x'];
+                int targetY = refNode['y'];
+
+                if (category == "Parent")
+                  targetY -= 1;
+                else if (category == "Child")
+                  targetY += 1;
+                else if (category == "Spouse")
+                  targetX += 1;
+                else if (category == "Sibling")
+                  targetX -= 1;
+
+                var pos = _findEmptyPosition(targetX, targetY);
+
+                String newDocId = const Uuid().v1();
                 var newNode = {
+                  'docId': newDocId,
                   'name': finalName,
                   'profilePic': finalPic,
-                  'relation': relationType,
-                  'x': x,
-                  'y': y,
+                  'relation': relationLabel.split(' ')[0],
+                  'x': pos['x'],
+                  'y': pos['y'],
+                  'linkedTo': selectedReferenceId,
+                  'isRoot': false,
                   'isAppUser': isAppUser,
                   'appUid': appUid,
                 };
 
-                String docId = const Uuid().v1();
                 await _firestore
                     .collection('users')
                     .doc(widget.userId)
-                    .collection('family_tree')
-                    .doc(docId)
+                    .collection('family_tree_v2')
+                    .doc(newDocId)
                     .set(newNode);
                 _loadFamilyTree();
               },
-              child: const Text("ADD", style: TextStyle(color: Colors.white)),
+              child: const Text(
+                "Grow Branch",
+                style: TextStyle(color: Colors.white),
+              ),
             ),
           ],
         ),
@@ -390,20 +592,13 @@ class _FamilyTreeScreenState extends State<FamilyTreeScreen> {
     );
   }
 
-  // 🌟 3. NEW: మెంబర్ వివరాలు చూపించి, ఎడిట్/డిలీట్ చేసే ఆప్షన్ (Bottom Sheet Popup)
   void _showMemberOptionsBottomSheet(Map<String, dynamic> node) {
-    String docId = node['docId'] ?? '';
-    String name = node['name'] ?? '';
-    String relation = node['relation'] ?? '';
-    String pic = node['profilePic'] ?? '';
-    int x = node['x'] ?? 0;
-    int y = node['y'] ?? 0;
-    bool isRoot =
-        (x == 0 &&
-        y == 0); // నేను (Main User) కార్డ్ అయితే డిలీట్ ఆప్షన్ ఇవ్వకూడదు
+    bool isRoot = node['isRoot'] == true;
+    bool isMerged = node['isMergedNode'] == true;
 
     showModalBottomSheet(
       context: context,
+      useRootNavigator: true,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
@@ -423,63 +618,90 @@ class _FamilyTreeScreenState extends State<FamilyTreeScreen> {
                   borderRadius: BorderRadius.circular(10),
                 ),
               ),
-              const SizedBox(height: 20),
+              const SizedBox(height: 15),
               CircleAvatar(
                 radius: 35,
-                backgroundImage: pic.isNotEmpty
-                    ? NetworkImage(pic)
+                backgroundColor: Colors.green.shade100,
+                backgroundImage:
+                    node['profilePic'] != null && node['profilePic'].isNotEmpty
+                    ? NetworkImage(node['profilePic'])
                     : const NetworkImage(
                         'https://cdn.pixabay.com/photo/2015/10/05/22/37/blank-profile-picture-973460_1280.png',
                       ),
               ),
               const SizedBox(height: 10),
               Text(
-                name,
+                node['name'],
                 style: const TextStyle(
                   fontSize: 18,
                   fontWeight: FontWeight.bold,
                 ),
               ),
               Text(
-                relation,
+                node['relation'],
                 style: const TextStyle(
-                  color: Colors.blueAccent,
-                  fontSize: 13,
-                  fontWeight: FontWeight.w500,
+                  color: Colors.green,
+                  fontWeight: FontWeight.w600,
                 ),
               ),
-              const Divider(height: 30),
+              const Divider(height: 15),
 
-              // 📝 ఎడిట్ ఆప్షన్
-              ListTile(
-                leading: const Icon(Icons.edit, color: Colors.orange),
-                title: const Text(
-                  "Edit Details",
-                  style: TextStyle(fontWeight: FontWeight.bold),
-                ),
-                onTap: () {
-                  Navigator.pop(ctx);
-                  _showEditMemberDialog(node);
-                },
-              ),
-
-              // 🗑️ డిలీట్ ఆప్షన్ (రూట్ కార్డ్ కాకపోతేనే వస్తుంది)
-              if (!isRoot)
-                ListTile(
-                  leading: const Icon(Icons.delete_forever, color: Colors.red),
-                  title: const Text(
-                    "Delete from Tree",
-                    style: TextStyle(
-                      color: Colors.red,
-                      fontWeight: FontWeight.bold,
-                    ),
+              if (isMerged) ...[
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: Colors.blue.withValues(alpha: 0.1),
+                    borderRadius: BorderRadius.circular(10),
                   ),
-                  onTap: () async {
+                  child: Row(
+                    children: [
+                      const Icon(CupertinoIcons.link, color: Colors.blueAccent),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          "Linked from ${node['mergedFromName']}'s Tree. You cannot edit this.",
+                          style: const TextStyle(
+                            color: Colors.blueAccent,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 20),
+              ] else ...[
+                ListTile(
+                  leading: const Icon(Icons.edit, color: Colors.orange),
+                  title: const Text(
+                    "Edit Details",
+                    style: TextStyle(fontWeight: FontWeight.bold),
+                  ),
+                  onTap: () {
                     Navigator.pop(ctx);
-                    _confirmDeleteMember(docId, name);
+                    _showEditMemberDialog(node);
                   },
                 ),
-              const SizedBox(height: 15),
+                if (!isRoot)
+                  ListTile(
+                    leading: const Icon(
+                      Icons.delete_forever,
+                      color: Colors.red,
+                    ),
+                    title: const Text(
+                      "Cut from Tree (Delete)",
+                      style: TextStyle(
+                        color: Colors.red,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    onTap: () async {
+                      Navigator.pop(ctx);
+                      _confirmDeleteMember(node['docId'], node['name']);
+                    },
+                  ),
+                const SizedBox(height: 10),
+              ],
             ],
           ),
         );
@@ -487,26 +709,13 @@ class _FamilyTreeScreenState extends State<FamilyTreeScreen> {
     );
   }
 
-  // 📝 4. NEW: మెంబర్ వివరాలను ఎడిట్ చేసే డైలాగ్ బాక్స్
   void _showEditMemberDialog(Map<String, dynamic> node) {
+    if (node['isMergedNode'] == true) return;
+
     final nameController = TextEditingController(text: node['name']);
-    String relationType = node['relation'];
     String currentPic = node['profilePic'] ?? '';
     bool isAppUser = node['isAppUser'] ?? false;
     File? newManualImage;
-
-    // ఒకవేళ డ్రాప్‌డౌన్ లిస్ట్‌లో లేని రిలేషన్ ఉంటే (ఉదాహరణకు Root), డీఫాల్ట్‌గా Father పెడతాం
-    List<String> allowedRelations = [
-      "Father",
-      "Mother",
-      "Brother",
-      "Sister",
-      "Spouse",
-      "Child",
-    ];
-    if (!allowedRelations.contains(relationType)) {
-      relationType = "Father";
-    }
 
     showDialog(
       context: context,
@@ -516,7 +725,7 @@ class _FamilyTreeScreenState extends State<FamilyTreeScreen> {
             borderRadius: BorderRadius.circular(20),
           ),
           title: const Text(
-            "📝 Edit Member Details",
+            "📝 Edit Details",
             style: TextStyle(fontWeight: FontWeight.bold),
           ),
           content: SingleChildScrollView(
@@ -536,7 +745,7 @@ class _FamilyTreeScreenState extends State<FamilyTreeScreen> {
                         );
                     },
                     child: CircleAvatar(
-                      radius: 35,
+                      radius: 40,
                       backgroundColor: Colors.grey[300],
                       backgroundImage: newManualImage != null
                           ? FileImage(newManualImage!)
@@ -560,53 +769,13 @@ class _FamilyTreeScreenState extends State<FamilyTreeScreen> {
                       border: OutlineInputBorder(),
                     ),
                   ),
-                  const SizedBox(height: 15),
+                ] else ...[
+                  const Text(
+                    "📌 Note: This is an App User. Their name and profile picture are synced automatically.",
+                    style: TextStyle(color: Colors.grey, fontSize: 13),
+                    textAlign: TextAlign.center,
+                  ),
                 ],
-
-                if (node['x'] != 0 ||
-                    node['y'] !=
-                        0) // Root కార్డ్ కాకపోతేనే రిలేషన్ మార్చనిస్తాం
-                  DropdownButton<String>(
-                    value: relationType,
-                    isExpanded: true,
-                    items: const [
-                      DropdownMenuItem(
-                        value: "Father",
-                        child: Text("Father (నాన్న)"),
-                      ),
-                      DropdownMenuItem(
-                        value: "Mother",
-                        child: Text("Mother (అమ్మ)"),
-                      ),
-                      DropdownMenuItem(
-                        value: "Brother",
-                        child: Text("Brother (అన్న/తమ్ముడు)"),
-                      ),
-                      DropdownMenuItem(
-                        value: "Sister",
-                        child: Text("Sister (అక్క/చెల్లి)"),
-                      ),
-                      DropdownMenuItem(
-                        value: "Spouse",
-                        child: Text("Spouse (భార్య/భర్త)"),
-                      ),
-                      DropdownMenuItem(
-                        value: "Child",
-                        child: Text("Child (కొడుకు/కూతురు)"),
-                      ),
-                    ],
-                    onChanged: (val) {
-                      if (val != null) setModalState(() => relationType = val);
-                    },
-                  ),
-                if (isAppUser)
-                  const Padding(
-                    padding: EdgeInsets.only(top: 10),
-                    child: Text(
-                      "📌 Note: యాప్ యూజర్ల పేరు, ఫోటోలను మనం మార్చలేము బాస్.",
-                      style: TextStyle(color: Colors.grey, fontSize: 12),
-                    ),
-                  ),
               ],
             ),
           ),
@@ -616,9 +785,7 @@ class _FamilyTreeScreenState extends State<FamilyTreeScreen> {
               child: const Text("Cancel"),
             ),
             ElevatedButton(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: Colors.blueAccent,
-              ),
+              style: ElevatedButton.styleFrom(backgroundColor: Colors.green),
               onPressed: () async {
                 setState(() => _isLoading = true);
                 Navigator.pop(ctx);
@@ -645,15 +812,9 @@ class _FamilyTreeScreenState extends State<FamilyTreeScreen> {
                 await _firestore
                     .collection('users')
                     .doc(widget.userId)
-                    .collection('family_tree')
+                    .collection('family_tree_v2')
                     .doc(node['docId'])
-                    .update({
-                      'name': updatedName,
-                      'profilePic': updatedPic,
-                      'relation': (node['x'] == 0 && node['y'] == 0)
-                          ? node['relation']
-                          : relationType,
-                    });
+                    .update({'name': updatedName, 'profilePic': updatedPic});
 
                 _loadFamilyTree();
               },
@@ -665,14 +826,13 @@ class _FamilyTreeScreenState extends State<FamilyTreeScreen> {
     );
   }
 
-  // 🗑️ 5. NEW: డిలీట్ కన్ఫర్మేషన్ పాపప్
   Future<void> _confirmDeleteMember(String docId, String name) async {
     bool? confirm = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text("Delete Member?"),
         content: Text(
-          "Are you sure you want to remove '$name' from your Family Tree?",
+          "Are you sure you want to cut '$name' from your Family Tree?",
         ),
         actions: [
           TextButton(
@@ -691,13 +851,10 @@ class _FamilyTreeScreenState extends State<FamilyTreeScreen> {
       await _firestore
           .collection('users')
           .doc(widget.userId)
-          .collection('family_tree')
+          .collection('family_tree_v2')
           .doc(docId)
           .delete();
       _loadFamilyTree();
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text("🗑️ Member removed successfully!")),
-      );
     }
   }
 
@@ -705,34 +862,40 @@ class _FamilyTreeScreenState extends State<FamilyTreeScreen> {
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
+    // 🌟 THE FIX: నేచర్ ఫీల్ కోసం బ్యాక్‌గ్రౌండ్ థీమ్
+    final Color bgColor = isDark ? Colors.black : const Color(0xFFF4F1EA);
+
     return Scaffold(
-      backgroundColor: isDark ? Colors.black : Colors.grey[100],
+      backgroundColor: bgColor,
       appBar: AppBar(
         backgroundColor: isDark ? Colors.grey[900] : Colors.white,
-        title: const Text(
+        title: Text(
           "వంశ వృక్షం (Family Tree)",
-          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+          style: GoogleFonts.inter(
+            fontWeight: FontWeight.bold,
+            fontSize: 16,
+            color: Colors.green.shade800,
+          ),
         ),
         centerTitle: true,
       ),
       body: _isLoading
-          ? const Center(
-              child: CircularProgressIndicator(color: Colors.blueAccent),
-            )
+          ? const Center(child: CircularProgressIndicator(color: Colors.green))
           : InteractiveViewer(
               transformationController: _transformationController,
               constrained: false,
-              boundaryMargin: const EdgeInsets.all(20),
-              minScale: 0.2,
-              maxScale: 2.0,
+              boundaryMargin: const EdgeInsets.all(50),
+              minScale: 0.1,
+              maxScale: 2.5,
               child: SizedBox(
                 width: _canvasSize,
                 height: _canvasSize,
                 child: Stack(
                   children: [
+                    // 🌟 ఒరిజినల్ చెట్టు లాంటి డిజైన్ గీసే ప్యాంటర్
                     CustomPaint(
                       size: Size(_canvasSize, _canvasSize),
-                      painter: FamilyTreePainter(
+                      painter: OrganicTreePainter(
                         familyNodes: _familyNodes,
                         canvasSize: _canvasSize,
                         nodeWidth: _nodeWidth,
@@ -744,6 +907,15 @@ class _FamilyTreeScreenState extends State<FamilyTreeScreen> {
                 ),
               ),
             ),
+      floatingActionButton: FloatingActionButton.extended(
+        onPressed: _showMasterAddDialog,
+        backgroundColor: Colors.green.shade700,
+        icon: const Icon(Icons.person_add_alt_1, color: Colors.white),
+        label: const Text(
+          "Grow Tree",
+          style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+        ),
+      ),
     );
   }
 
@@ -751,12 +923,13 @@ class _FamilyTreeScreenState extends State<FamilyTreeScreen> {
     List<Widget> widgets = [];
     double centerOffset = _canvasSize / 2;
 
-    _familyNodes.forEach((key, node) {
+    _familyNodes.forEach((docId, node) {
       int x = node['x'];
       int y = node['y'];
+      bool isMerged = node['isMergedNode'] == true;
 
       double leftPosition = centerOffset + (x * 220) - (_nodeWidth / 2);
-      double topPosition = centerOffset + (y * 240) - (_nodeHeight / 2);
+      double topPosition = centerOffset + (y * 220) - (_nodeHeight / 2);
 
       widgets.add(
         Positioned(
@@ -764,135 +937,133 @@ class _FamilyTreeScreenState extends State<FamilyTreeScreen> {
           top: topPosition,
           width: _nodeWidth,
           height: _nodeHeight,
-          child: Column(
+          child: Stack(
+            clipBehavior: Clip.none,
             children: [
-              GestureDetector(
-                // 🌟 THE FIX: నోడ్ కార్డు మీద ట్యాప్ చేయగానే ఆప్షన్స్ (Edit/Delete) బాటమ్ షీట్ ఓపెన్ అవుతుంది!
-                onTap: () => _showMemberOptionsBottomSheet(node),
-                child: Card(
-                  elevation: 6,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(15),
-                    side: BorderSide(
-                      color: node['x'] == 0 && node['y'] == 0
-                          ? Colors.blue
-                          : Colors.transparent,
-                      width: 2,
-                    ),
+              Card(
+                elevation: node['isRoot'] == true ? 12 : 6,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(
+                    20,
+                  ), // రౌండ్ గా లీఫ్ లాంటి కార్డ్
+                  side: BorderSide(
+                    color: node['isRoot'] == true
+                        ? Colors.green.shade700
+                        : (isMerged ? Colors.blueAccent : Colors.transparent),
+                    width: node['isRoot'] == true || isMerged ? 3 : 0,
                   ),
-                  color: Theme.of(context).brightness == Brightness.dark
-                      ? Colors.grey[900]
-                      : Colors.white,
+                ),
+                color: Theme.of(context).brightness == Brightness.dark
+                    ? Colors.grey[900]
+                    : Colors.white,
+                child: InkWell(
+                  onTap: () => _showMemberOptionsBottomSheet(node),
+                  borderRadius: BorderRadius.circular(20),
                   child: Padding(
-                    padding: const EdgeInsets.all(10.0),
+                    padding: const EdgeInsets.all(12.0),
                     child: Column(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        CircleAvatar(
-                          radius: 26,
-                          // 🌟 Family Tree ఇమేజ్ నోడ్ లో:
-                          backgroundImage: CachedNetworkImageProvider(
-                           node['profilePic'] ??
-                                'https://cdn.pixabay.com/photo/2015/10/05/22/37/blank-profile-picture-973460_1280.png',
+                        Container(
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            border: Border.all(
+                              color: Colors.green.shade200,
+                              width: 2,
+                            ),
+                          ),
+                          child: CircleAvatar(
+                            radius: 26,
+                            backgroundColor: Colors.green.shade50,
+                            backgroundImage: CachedNetworkImageProvider(
+                              node['profilePic'] != null &&
+                                      node['profilePic'].isNotEmpty
+                                  ? node['profilePic']
+                                  : 'https://cdn.pixabay.com/photo/2015/10/05/22/37/blank-profile-picture-973460_1280.png',
+                            ),
                           ),
                         ),
-                        const SizedBox(height: 6),
+                        const SizedBox(height: 8),
                         Text(
                           node['name'],
-                          style: const TextStyle(
+                          style: GoogleFonts.inter(
                             fontWeight: FontWeight.bold,
-                            fontSize: 12,
+                            fontSize: 13,
                           ),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),
-                        const SizedBox(height: 2),
-                        Text(
-                          node['relation'],
-                          style: const TextStyle(
-                            color: Colors.blueAccent,
-                            fontSize: 10,
-                            fontWeight: FontWeight.bold,
+                        const SizedBox(height: 4),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 3,
                           ),
-                          maxLines: 1,
+                          decoration: BoxDecoration(
+                            color: isMerged
+                                ? Colors.blue.shade50
+                                : Colors.green.shade50,
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Text(
+                            node['relation'],
+                            style: TextStyle(
+                              color: isMerged
+                                  ? Colors.blueAccent
+                                  : Colors.green.shade700,
+                              fontSize: 10,
+                              fontWeight: FontWeight.bold,
+                            ),
+                            maxLines: 1,
+                          ),
                         ),
                       ],
                     ),
                   ),
                 ),
               ),
+
+              if (!isMerged)
+                Positioned(
+                  top: -5,
+                  right: -5,
+                  child: GestureDetector(
+                    onTap: () => _showEditMemberDialog(node),
+                    child: Container(
+                      padding: const EdgeInsets.all(6),
+                      decoration: BoxDecoration(
+                        color: Colors.orange.shade400,
+                        shape: BoxShape.circle,
+                        boxShadow: const [
+                          BoxShadow(color: Colors.black26, blurRadius: 4),
+                        ],
+                      ),
+                      child: const Icon(
+                        CupertinoIcons.pencil,
+                        color: Colors.white,
+                        size: 14,
+                      ),
+                    ),
+                  ),
+                ),
             ],
           ),
         ),
       );
-
-      _buildDirectionalPlusButton(
-        widgets,
-        x,
-        y - 1,
-        leftPosition + (_nodeWidth / 2) - 15,
-        topPosition - 25,
-      ); // UP
-      _buildDirectionalPlusButton(
-        widgets,
-        x,
-        y + 1,
-        leftPosition + (_nodeWidth / 2) - 15,
-        topPosition + _nodeHeight - 45,
-      ); // DOWN
-      _buildDirectionalPlusButton(
-        widgets,
-        x - 1,
-        y,
-        leftPosition - 25,
-        topPosition + (_nodeHeight / 2) - 40,
-      ); // LEFT
-      _buildDirectionalPlusButton(
-        widgets,
-        x + 1,
-        y,
-        leftPosition + _nodeWidth - 5,
-        topPosition + (_nodeHeight / 2) - 40,
-      ); // RIGHT
     });
 
     return widgets;
   }
-
-  void _buildDirectionalPlusButton(
-    List<Widget> list,
-    int targetX,
-    int targetY,
-    double left,
-    double top,
-  ) {
-    String targetKey = "${targetX}_$targetY";
-    if (!_familyNodes.containsKey(targetKey)) {
-      list.add(
-        Positioned(
-          left: left,
-          top: top,
-          child: GestureDetector(
-            onTap: () => _showAddMemberDialog(targetX, targetY),
-            child: const CircleAvatar(
-              radius: 14,
-              backgroundColor: Colors.blueAccent,
-              child: Icon(Icons.add, size: 16, color: Colors.white),
-            ),
-          ),
-        ),
-      );
-    }
-  }
 }
 
-class FamilyTreePainter extends CustomPainter {
+// 🌟 THE FIX: ఒరిజినల్ చెట్టు లాంటి డిజైన్ (కాండం, కొమ్మలు, ఆకులు)
+class OrganicTreePainter extends CustomPainter {
   final Map<String, Map<String, dynamic>> familyNodes;
   final double canvasSize;
   final double nodeWidth;
   final double nodeHeight;
 
-  FamilyTreePainter({
+  OrganicTreePainter({
     required this.familyNodes,
     required this.canvasSize,
     required this.nodeWidth,
@@ -901,39 +1072,116 @@ class FamilyTreePainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = Colors.blueAccent.withValues(alpha: 0.4)
-      ..strokeWidth = 2.5
+    // కొమ్మలు (Branches)
+    final branchPaint = Paint()
+      ..color = Colors.brown.shade700
+      ..strokeWidth = 6.0
+      ..strokeCap = StrokeCap.round
       ..style = PaintingStyle.stroke;
+
+    // ఆకులు (Leaves)
+    final leafPaint = Paint()
+      ..color = Colors.green.shade600
+      ..style = PaintingStyle.fill;
 
     double centerOffset = canvasSize / 2;
 
-    familyNodes.forEach((key, node) {
-      int x = node['x'];
-      int y = node['y'];
+    // 🌟 మెయిన్ కాండం (Trunk) - Root నోడ్ కింద వస్తుంది
+    var rootNode = familyNodes.values.firstWhere(
+      (n) => n['isRoot'] == true,
+      orElse: () => {},
+    );
+    if (rootNode.isNotEmpty) {
+      double rootX = centerOffset + (rootNode['x'] * 220);
+      double rootY = centerOffset + (rootNode['y'] * 220) + (nodeHeight / 2);
 
-      double currentX = centerOffset + (x * 220);
-      double currentY = centerOffset + (y * 240);
+      Path trunkPath = Path();
+      trunkPath.moveTo(rootX, rootY);
+      trunkPath.lineTo(rootX, rootY + 180); // కిందికి వెళ్లే కాండం
 
-      String parentKey = "${x}_${y - 1}";
-      if (familyNodes.containsKey(parentKey)) {
-        double parentX = centerOffset + (x * 220);
-        double parentY = centerOffset + ((y - 1) * 240) + (nodeHeight / 2) - 30;
-        canvas.drawLine(
-          Offset(currentX, currentY - (nodeHeight / 2)),
-          Offset(parentX, parentY),
-          paint,
-        );
-      }
+      final trunkPaint = Paint()
+        ..color = Colors.brown.shade800
+        ..strokeWidth =
+            24.0 // మందపాటి కాండం
+        ..strokeCap = StrokeCap.round
+        ..style = PaintingStyle.stroke;
 
-      String leftKey = "${x - 1}_$y";
-      if (familyNodes.containsKey(leftKey)) {
-        double leftX = centerOffset + ((x - 1) * 220) + (nodeWidth / 2);
-        double leftY = centerOffset + (y * 240) - 30;
-        canvas.drawLine(
-          Offset(currentX - (nodeWidth / 2), currentY - 30),
-          Offset(leftX, leftY),
-          paint,
+      canvas.drawPath(trunkPath, trunkPaint);
+
+      // వేర్లు (Roots)
+      canvas.drawLine(
+        Offset(rootX, rootY + 160),
+        Offset(rootX - 40, rootY + 220),
+        trunkPaint..strokeWidth = 12,
+      );
+      canvas.drawLine(
+        Offset(rootX, rootY + 160),
+        Offset(rootX + 40, rootY + 220),
+        trunkPaint..strokeWidth = 12,
+      );
+    }
+
+    // మిగతా కొమ్మలు
+    familyNodes.forEach((docId, node) {
+      String linkedToId = node['linkedTo'] ?? '';
+
+      if (linkedToId.isNotEmpty && familyNodes.containsKey(linkedToId)) {
+        var parentNode = familyNodes[linkedToId]!;
+
+        double startX = centerOffset + (parentNode['x'] * 220);
+        double startY = centerOffset + (parentNode['y'] * 220);
+
+        double endX = centerOffset + (node['x'] * 220);
+        double endY = centerOffset + (node['y'] * 220);
+
+        Path path = Path();
+
+        if (parentNode['y'] != node['y']) {
+          // నిలువుగా వచ్చే వంపు కొమ్మ (Vertical Curve)
+          startY += (parentNode['y'] < node['y']
+              ? (nodeHeight / 2)
+              : -(nodeHeight / 2));
+          endY += (parentNode['y'] < node['y']
+              ? -(nodeHeight / 2)
+              : (nodeHeight / 2));
+
+          path.moveTo(startX, startY);
+          path.cubicTo(
+            startX,
+            startY + (endY - startY) / 2,
+            endX,
+            startY + (endY - startY) / 2,
+            endX,
+            endY,
+          );
+        } else {
+          // అడ్డంగా వచ్చే కొమ్మ (Horizontal Branch)
+          startX += (parentNode['x'] < node['x']
+              ? (nodeWidth / 2)
+              : -(nodeWidth / 2));
+          endX += (parentNode['x'] < node['x']
+              ? -(nodeWidth / 2)
+              : (nodeWidth / 2));
+
+          path.moveTo(startX, startY);
+          path.quadraticBezierTo(
+            startX + (endX - startX) / 2,
+            startY + 40, // వంపు తిరిగిన కొమ్మ
+            endX,
+            endY,
+          );
+        }
+
+        canvas.drawPath(path, branchPaint);
+
+        // 🌟 కొమ్మల దగ్గర ఆకులు (Leaves)
+        double midX = startX + (endX - startX) / 2;
+        double midY = startY + (endY - startY) / 2;
+        canvas.drawCircle(Offset(midX + 15, midY - 10), 10, leafPaint);
+        canvas.drawCircle(
+          Offset(midX - 15, midY + 15),
+          8,
+          leafPaint..color = Colors.green.shade400,
         );
       }
     });

@@ -8,7 +8,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_storage/firebase_storage.dart';
 import 'package:flutter/material.dart';
-import 'package:path_provider/path_provider.dart'; // 🌟 THE FIX: For temp directory
+import 'package:path_provider/path_provider.dart';
 import 'package:uuid/uuid.dart';
 import 'package:video_thumbnail/video_thumbnail.dart';
 
@@ -24,20 +24,56 @@ class FirestoreMethods {
   final FirebaseAuth _auth = FirebaseAuth.instance;
 
   // ==========================================
-  // 🗜️ COMPRESSION HELPERS (DATA SAVERS!)
+  // 🔔 NOTIFICATIONS SENDER HELPER
   // ==========================================
+  Future<void> sendNotification({
+    required String receiverId,
+    required String senderId,
+    required String senderName,
+    required String senderPic,
+    required String type,
+    required String postId,
+    required String postType,
+    String postPic = '',
+    String text = '',
+  }) async {
+    try {
+      if (receiverId == senderId || receiverId.isEmpty) return;
+      String notifId = const Uuid().v1();
+      await _firestore
+          .collection('users')
+          .doc(receiverId)
+          .collection('notifications')
+          .doc(notifId)
+          .set({
+            'notifId': notifId,
+            'uid': senderId,
+            'senderUid': senderId,
+            'username': senderName.isNotEmpty ? senderName : 'Banjara User',
+            'profilePic': senderPic,
+            'type': type,
+            'postId': postId,
+            'postType': postType,
+            'postPic': postPic,
+            'text': text,
+            'isSeen': false,
+            'isRead': false,
+            'timestamp': FieldValue.serverTimestamp(),
+          });
+    } catch (e) {
+      debugPrint("Error sending notification: $e");
+    }
+  }
 
-  // 1. Post Images కోసం (80% డేటా సేవ్)
   Future<Uint8List?> _compressImage(File file) async {
     return await FlutterImageCompress.compressWithFile(
       file.absolute.path,
       minWidth: 800,
       minHeight: 800,
-      quality: 60, // 🌟 80% డేటా సేవ్ అవుతుంది
+      quality: 60,
     );
   }
 
-  // 2. Chat, Profile & Story Images కోసం (File లాగా రిటర్న్ చేస్తుంది)
   Future<File> _compressImageFile(File file) async {
     try {
       final tempDir = await getTemporaryDirectory();
@@ -46,7 +82,7 @@ class FirestoreMethods {
       var result = await FlutterImageCompress.compressAndGetFile(
         file.absolute.path,
         targetPath,
-        quality: 60, // 🌟 Aggressive compression for data saving
+        quality: 60,
         minWidth: 800,
         minHeight: 800,
       );
@@ -56,32 +92,35 @@ class FirestoreMethods {
     }
   }
 
-  // 3. Videos (Reels & Stories) కోసం
   Future<File?> _compressVideo(File file) async {
     final MediaInfo? info = await VideoCompress.compressVideo(
       file.path,
-      quality: VideoQuality.MediumQuality, // 🌟 బ్యాలెన్స్డ్ క్వాలిటీ
+      quality: VideoQuality.MediumQuality,
       deleteOrigin: false,
     );
     return info?.file;
   }
 
   // ==========================================
-  // 📤 STORIES, POSTS, REELS UPLOAD
+  // 📤 STORIES, POSTS & REELS
   // ==========================================
-
   Future<String> uploadStory(
     File? mediaFile,
     String storyType,
     String textContent, {
     String privacy = 'everyone',
+    bool isEmergency = false,
+    String commerceLink = '',
+    String commerceType = 'link',
+    String commerceTitle = '',
+    String offerTag = '',
+    bool isBusinessAd = false,
   }) async {
     try {
       String uid = _auth.currentUser!.uid;
       String storyId = const Uuid().v1();
       String downloadUrl = "";
 
-      // 🌟 .get() is fine here (No streams needed for quick fetch)
       DocumentSnapshot userDoc = await _firestore
           .collection('users')
           .doc(uid)
@@ -91,10 +130,13 @@ class FirestoreMethods {
       String profilePic = userData['profilePic'] ?? '';
       String userVillage = userData['village'] ?? '';
 
+      double currentCoins = (userData['coins'] ?? 0.0).toDouble();
+      if (isBusinessAd && currentCoins < 20) {
+        return "Insufficient Coins! Need 20 coins for a Business Ad.";
+      }
+
       if (mediaFile != null) {
         File finalMediaFile = mediaFile;
-
-        // 🌟 THE FIX: వీడియో & ఫోటో కంప్రెషన్ ఫర్ స్టోరీస్
         if (storyType == "video") {
           finalMediaFile = await _compressVideo(mediaFile) ?? mediaFile;
         } else if (storyType == "image") {
@@ -104,14 +146,12 @@ class FirestoreMethods {
         String folder = storyType == "video"
             ? "story_videos"
             : (storyType == "voice" ? "story_voices" : "stories");
-
         TaskSnapshot snap = await _storage
             .ref()
             .child(folder)
             .child(uid)
             .child(storyId)
-            .putFile(finalMediaFile); // కంప్రెస్డ్ ఫైల్ అప్‌లోడ్
-
+            .putFile(finalMediaFile);
         downloadUrl = await snap.ref.getDownloadURL();
       }
 
@@ -128,14 +168,35 @@ class FirestoreMethods {
         'viewers': [],
         'privacy': privacy,
         'village': userVillage,
+        'isEmergency': isEmergency,
+        'commerceLink': commerceLink,
+        'commerceType': commerceType,
+        'commerceTitle': commerceTitle,
+        'offerTag': offerTag,
+        'isBusinessAd': isBusinessAd,
       });
+
+      if (isBusinessAd) {
+        await _firestore.collection('users').doc(uid).update({
+          'coins': FieldValue.increment(-20.0),
+        });
+      } else {
+        await _firestore.collection('users').doc(uid).update({
+          'coins': FieldValue.increment(1.0),
+        });
+      }
+
       return "success";
     } catch (e) {
       return e.toString();
     }
   }
 
-  Future<String> uploadAudioPost(String caption, File audioFile) async {
+  Future<String> uploadAudioPost(
+    String caption,
+    File audioFile, {
+    String privacy = 'everyone',
+  }) async {
     try {
       String uid = _auth.currentUser!.uid;
       String postId = const Uuid().v1();
@@ -145,6 +206,7 @@ class FirestoreMethods {
           .child(postId)
           .putFile(audioFile);
       String audioUrl = await snap.ref.getDownloadURL();
+
       var userData =
           (await _firestore.collection('users').doc(uid).get()).data()
               as Map<String, dynamic>;
@@ -163,6 +225,13 @@ class FirestoreMethods {
         'savedBy': [],
         'type': 'audio',
         'village': userData['village'] ?? '',
+        'privacy': privacy,
+        'vipPlan': userData['vipPlan'] ?? 'none',
+        'isProfileBoosted': _isBoostActive(userData),
+      });
+
+      await _firestore.collection('users').doc(uid).update({
+        'coins': FieldValue.increment(1),
       });
       return "success";
     } catch (e) {
@@ -170,14 +239,17 @@ class FirestoreMethods {
     }
   }
 
-  Future<String> uploadPost(String caption, List<File> imageFiles) async {
+  Future<String> uploadPost(
+    String caption,
+    List<File> imageFiles, {
+    String privacy = 'everyone',
+  }) async {
     try {
       String uid = _auth.currentUser!.uid;
       String postId = const Uuid().v1();
       List<String> postUrls = [];
 
       for (int i = 0; i < imageFiles.length; i++) {
-        // 🌟 కంప్రెస్ అయిన ఇమేజ్ మాత్రమే వెళ్తుంది
         Uint8List? compressedImage = await _compressImage(imageFiles[i]);
         if (compressedImage != null) {
           TaskSnapshot snap = await _storage
@@ -189,6 +261,7 @@ class FirestoreMethods {
           postUrls.add(await snap.ref.getDownloadURL());
         }
       }
+
       var userData =
           (await _firestore.collection('users').doc(uid).get()).data()
               as Map<String, dynamic>;
@@ -208,6 +281,13 @@ class FirestoreMethods {
         'savedBy': [],
         'type': 'image',
         'village': userData['village'] ?? '',
+        'privacy': privacy,
+        'vipPlan': userData['vipPlan'] ?? 'none',
+        'isProfileBoosted': _isBoostActive(userData),
+      });
+
+      await _firestore.collection('users').doc(uid).update({
+        'coins': FieldValue.increment(1),
       });
       return "success";
     } catch (e) {
@@ -215,12 +295,14 @@ class FirestoreMethods {
     }
   }
 
-  Future<String> uploadReel(String caption, File videoFile) async {
+  Future<String> uploadReel(
+    String caption,
+    File videoFile, {
+    String privacy = 'everyone',
+  }) async {
     try {
       String uid = _auth.currentUser!.uid;
       String reelId = const Uuid().v1();
-
-      // 🌟 వీడియో కంప్రెషన్
       File finalVideo = await _compressVideo(videoFile) ?? videoFile;
 
       TaskSnapshot snap = await _storage
@@ -263,10 +345,17 @@ class FirestoreMethods {
         'caption': caption,
         'hashtags': extractHashtags(caption),
         'village': userData['village'] ?? '',
+        'privacy': privacy,
         'timestamp': FieldValue.serverTimestamp(),
         'datePublished': FieldValue.serverTimestamp(),
         'likes': [],
         'savedBy': [],
+        'vipPlan': userData['vipPlan'] ?? 'none',
+        'isProfileBoosted': _isBoostActive(userData),
+      });
+
+      await _firestore.collection('users').doc(uid).update({
+        'coins': FieldValue.increment(1),
       });
       return "success";
     } catch (err) {
@@ -274,20 +363,50 @@ class FirestoreMethods {
     }
   }
 
-  // ==========================================
-  // ❤️ LIKES, COMMENTS, SAVES & FOLLOWS
-  // ==========================================
+  bool _isBoostActive(Map<String, dynamic> userData) {
+    if (userData['profileBoostEndsAt'] != null) {
+      DateTime endsAt = (userData['profileBoostEndsAt'] as Timestamp).toDate();
+      return endsAt.isAfter(DateTime.now());
+    }
+    return false;
+  }
 
+  // ==========================================
+  // ❤️ LIKES, COMMENTS & NOTIFICATIONS
+  // ==========================================
   Future<void> likePost(String postId, String uid, List likes) async {
     try {
-      if (likes.contains(uid))
+      if (likes.contains(uid)) {
         await _firestore.collection('posts').doc(postId).update({
           'likes': FieldValue.arrayRemove([uid]),
         });
-      else
+      } else {
         await _firestore.collection('posts').doc(postId).update({
           'likes': FieldValue.arrayUnion([uid]),
         });
+        var doc = await _firestore.collection('posts').doc(postId).get();
+        String ownerId = doc.data()?['uid'] ?? '';
+        String postImage =
+            doc.data()?['postUrl'] ??
+            (doc.data()?['postUrls'] != null &&
+                    (doc.data()?['postUrls'] as List).isNotEmpty
+                ? doc.data()!['postUrls'][0]
+                : '');
+
+        var userDoc = await _firestore.collection('users').doc(uid).get();
+        var userData = userDoc.data() ?? {};
+
+        await sendNotification(
+          receiverId: ownerId,
+          senderId: uid,
+          senderName: userData['username'] ?? 'User',
+          senderPic: userData['profilePic'] ?? '',
+          type: 'like',
+          postId: postId,
+          postType: 'post',
+          postPic: postImage,
+        );
+      }
     } catch (e) {
       debugPrint("Error: $e");
     }
@@ -295,14 +414,32 @@ class FirestoreMethods {
 
   Future<void> likeReel(String reelId, String uid, List likes) async {
     try {
-      if (likes.contains(uid))
+      if (likes.contains(uid)) {
         await _firestore.collection('reels').doc(reelId).update({
           'likes': FieldValue.arrayRemove([uid]),
         });
-      else
+      } else {
         await _firestore.collection('reels').doc(reelId).update({
           'likes': FieldValue.arrayUnion([uid]),
         });
+        var doc = await _firestore.collection('reels').doc(reelId).get();
+        String ownerId = doc.data()?['uid'] ?? '';
+        String reelThumb = doc.data()?['thumbnailUrl'] ?? '';
+
+        var userDoc = await _firestore.collection('users').doc(uid).get();
+        var userData = userDoc.data() ?? {};
+
+        await sendNotification(
+          receiverId: ownerId,
+          senderId: uid,
+          senderName: userData['username'] ?? 'User',
+          senderPic: userData['profilePic'] ?? '',
+          type: 'reel_like',
+          postId: reelId,
+          postType: 'reel',
+          postPic: reelThumb,
+        );
+      }
     } catch (e) {
       debugPrint("Error: $e");
     }
@@ -312,14 +449,28 @@ class FirestoreMethods {
     try {
       var snap = await _firestore.collection('stories').doc(storyId).get();
       List likes = snap.data()?['likes'] ?? [];
-      if (likes.contains(uid))
+      if (likes.contains(uid)) {
         await _firestore.collection('stories').doc(storyId).update({
           'likes': FieldValue.arrayRemove([uid]),
         });
-      else
+      } else {
         await _firestore.collection('stories').doc(storyId).update({
           'likes': FieldValue.arrayUnion([uid]),
         });
+        var userDoc = await _firestore.collection('users').doc(uid).get();
+        var userData = userDoc.data() ?? {};
+
+        await sendNotification(
+          receiverId: snap.data()?['uid'] ?? '',
+          senderId: uid,
+          senderName: userData['username'] ?? 'User',
+          senderPic: userData['profilePic'] ?? '',
+          type: 'story_like',
+          postId: storyId,
+          postType: 'story',
+          postPic: snap.data()?['storyUrl'] ?? '',
+        );
+      }
     } catch (e) {
       debugPrint("Error: $e");
     }
@@ -348,6 +499,27 @@ class FirestoreMethods {
               'commentId': commentId,
               'datePublished': FieldValue.serverTimestamp(),
             });
+
+        var doc = await _firestore.collection('posts').doc(postId).get();
+        String ownerId = doc.data()?['uid'] ?? '';
+        String postImage =
+            doc.data()?['postUrl'] ??
+            (doc.data()?['postUrls'] != null &&
+                    (doc.data()?['postUrls'] as List).isNotEmpty
+                ? doc.data()!['postUrls'][0]
+                : '');
+
+        await sendNotification(
+          receiverId: ownerId,
+          senderId: uid,
+          senderName: name,
+          senderPic: profilePic,
+          type: 'comment',
+          postId: postId,
+          postType: 'post',
+          postPic: postImage,
+          text: text.trim(),
+        );
         return "success";
       }
       return "Empty";
@@ -379,6 +551,22 @@ class FirestoreMethods {
               'commentId': commentId,
               'datePublished': FieldValue.serverTimestamp(),
             });
+
+        var doc = await _firestore.collection('reels').doc(reelId).get();
+        String ownerId = doc.data()?['uid'] ?? '';
+        String reelThumb = doc.data()?['thumbnailUrl'] ?? '';
+
+        await sendNotification(
+          receiverId: ownerId,
+          senderId: uid,
+          senderName: name,
+          senderPic: profilePic,
+          type: 'reel_comment',
+          postId: reelId,
+          postType: 'reel',
+          postPic: reelThumb,
+          text: text.trim(),
+        );
         return "success";
       }
       return "Empty";
@@ -389,8 +577,22 @@ class FirestoreMethods {
 
   Future<void> followUser(String currentUid, String followId) async {
     try {
-      var snap = await _firestore.collection('users').doc(currentUid).get();
-      List following = snap.data()?['following'] ?? [];
+      var currentSnap = await _firestore
+          .collection('users')
+          .doc(currentUid)
+          .get();
+      var targetSnap = await _firestore.collection('users').doc(followId).get();
+
+      List following = currentSnap.data()?['following'] ?? [];
+      bool isTargetPrivate = targetSnap.data()?['isPrivate'] ?? false;
+      var currentUserData = currentSnap.data() ?? {};
+
+      String currentUserName =
+          currentUserData['username'] ??
+          currentUserData['name'] ??
+          'Banjara User';
+      String currentUserPic = currentUserData['profilePic'] ?? '';
+
       if (following.contains(followId)) {
         await _firestore.collection('users').doc(followId).update({
           'followers': FieldValue.arrayRemove([currentUid]),
@@ -399,11 +601,53 @@ class FirestoreMethods {
           'following': FieldValue.arrayRemove([followId]),
         });
       } else {
-        await _firestore.collection('users').doc(followId).update({
-          'followers': FieldValue.arrayUnion([currentUid]),
+        if (isTargetPrivate) {
+          await _firestore.collection('users').doc(followId).update({
+            'followRequests': FieldValue.arrayUnion([currentUid]),
+          });
+          // 🌟 రిక్వెస్ట్ పంపిన వెంటనే నోటిఫికేషన్ ట్రిగ్గర్ అవ్వాలి
+          await sendNotification(
+            receiverId: followId,
+            senderId: currentUid,
+            senderName: currentUserName,
+            senderPic: currentUserPic,
+            type: 'follow_request',
+            postId: '',
+            postType: 'profile',
+          );
+        } else {
+          await _firestore.collection('users').doc(followId).update({
+            'followers': FieldValue.arrayUnion([currentUid]),
+          });
+          await _firestore.collection('users').doc(currentUid).update({
+            'following': FieldValue.arrayUnion([followId]),
+          });
+          // 🌟 ఫాలో అయిన వెంటనే నోటిఫికేషన్
+          await sendNotification(
+            receiverId: followId,
+            senderId: currentUid,
+            senderName: currentUserName,
+            senderPic: currentUserPic,
+            type: 'follow',
+            postId: '',
+            postType: 'profile',
+          );
+        }
+      }
+    } catch (e) {
+      debugPrint("Error in followUser: $e");
+    }
+  }
+
+  Future<void> savePost(String postId, String uid, List savedBy) async {
+    try {
+      if (savedBy.contains(uid)) {
+        await _firestore.collection('posts').doc(postId).update({
+          'savedBy': FieldValue.arrayRemove([uid]),
         });
-        await _firestore.collection('users').doc(currentUid).update({
-          'following': FieldValue.arrayUnion([followId]),
+      } else {
+        await _firestore.collection('posts').doc(postId).update({
+          'savedBy': FieldValue.arrayUnion([uid]),
         });
       }
     } catch (e) {
@@ -411,31 +655,17 @@ class FirestoreMethods {
     }
   }
 
-  Future<void> savePost(String postId, String uid, List savedBy) async {
-    try {
-      if (savedBy.contains(uid))
-        await _firestore.collection('posts').doc(postId).update({
-          'savedBy': FieldValue.arrayRemove([uid]),
-        });
-      else
-        await _firestore.collection('posts').doc(postId).update({
-          'savedBy': FieldValue.arrayUnion([uid]),
-        });
-    } catch (e) {
-      debugPrint("Error: $e");
-    }
-  }
-
   Future<void> saveReel(String reelId, String uid, List savedBy) async {
     try {
-      if (savedBy.contains(uid))
+      if (savedBy.contains(uid)) {
         await _firestore.collection('reels').doc(reelId).update({
           'savedBy': FieldValue.arrayRemove([uid]),
         });
-      else
+      } else {
         await _firestore.collection('reels').doc(reelId).update({
           'savedBy': FieldValue.arrayUnion([uid]),
         });
+      }
     } catch (e) {
       debugPrint("Error: $e");
     }
@@ -479,42 +709,43 @@ class FirestoreMethods {
   // ==========================================
   // 💬 CHAT METHODS & MESSAGES (1-TO-1)
   // ==========================================
-
-  // 🌟 THE FIX: Pagination Limit Added
   Stream<QuerySnapshot> getMessages(
     String currentUid,
     String receiverUid, {
     int limit = 50,
   }) {
-    List<String> ids = [currentUid, receiverUid];
-    ids.sort();
-    String chatRoomId = ids.join("_");
-
+    List<String> ids = [currentUid, receiverUid]..sort();
     return _firestore
         .collection('chat_rooms')
-        .doc(chatRoomId)
+        .doc(ids.join("_"))
         .collection('messages')
         .orderBy('timestamp', descending: true)
-        .limit(limit) // 🌟 50 మెసేజ్ లు మాత్రమే లోడ్ అవుతాయి (డేటా సేవింగ్)
+        .limit(limit)
         .snapshots();
   }
 
   Future<void> markMessageAsRead(String chatRoomId) async {
     try {
       String currentUid = _auth.currentUser!.uid;
+      await _firestore.collection('chat_rooms').doc(chatRoomId).set({
+        'isRead': true,
+      }, SetOptions(merge: true));
+
       var unreadMsgs = await _firestore
           .collection('chat_rooms')
           .doc(chatRoomId)
           .collection('messages')
           .where('receiverId', isEqualTo: currentUid)
-          .where('status', isNotEqualTo: 'read')
-          .get(); // 🌟 Using get() instead of streams for efficiency
-      for (var doc in unreadMsgs.docs) {
-        await doc.reference.update({'status': 'read'});
+          .where('status', isEqualTo: 'sent')
+          .get();
+
+      if (unreadMsgs.docs.isNotEmpty) {
+        WriteBatch batch = _firestore.batch();
+        for (var doc in unreadMsgs.docs) {
+          batch.update(doc.reference, {'status': 'read'});
+        }
+        await batch.commit();
       }
-      await _firestore.collection('chat_rooms').doc(chatRoomId).update({
-        'isRead': true,
-      });
     } catch (e) {
       debugPrint("Error: $e");
     }
@@ -528,8 +759,7 @@ class FirestoreMethods {
     try {
       String currentUid = _auth.currentUser!.uid;
       String messageId = DateTime.now().millisecondsSinceEpoch.toString();
-      List<String> ids = [currentUid, receiverId];
-      ids.sort();
+      List<String> ids = [currentUid, receiverId]..sort();
       String chatRoomId = ids.join("_");
 
       await _firestore
@@ -548,6 +778,7 @@ class FirestoreMethods {
             'timestamp': FieldValue.serverTimestamp(),
             'deletedFor': [],
           });
+
       await _firestore.collection('chat_rooms').doc(chatRoomId).set({
         'chatRoomId': chatRoomId,
         'users': ids,
@@ -570,8 +801,7 @@ class FirestoreMethods {
     try {
       String currentUid = _auth.currentUser!.uid;
       String messageId = DateTime.now().millisecondsSinceEpoch.toString();
-      List<String> ids = [currentUid, receiverId];
-      ids.sort();
+      List<String> ids = [currentUid, receiverId]..sort();
       String chatRoomId = ids.join("_");
 
       await _firestore
@@ -584,19 +814,22 @@ class FirestoreMethods {
             'receiverId': receiverId,
             'message': message,
             'messageType': 'text',
+            'repliedTo': repliedToData,
             'messageId': messageId,
             'isVanish': isVanish,
             'status': 'sent',
-            'repliedTo': repliedToData,
             'timestamp': FieldValue.serverTimestamp(),
             'deletedFor': [],
           });
-      await _firestore.collection('chat_rooms').doc(chatRoomId).update({
+
+      await _firestore.collection('chat_rooms').doc(chatRoomId).set({
+        'chatRoomId': chatRoomId,
+        'users': ids,
         'lastMessage': message,
         'lastMessageSender': currentUid,
         'isRead': false,
         'timestamp': FieldValue.serverTimestamp(),
-      });
+      }, SetOptions(merge: true));
     } catch (e) {
       debugPrint("Error: $e");
     }
@@ -610,13 +843,9 @@ class FirestoreMethods {
     try {
       String currentUid = _auth.currentUser!.uid;
       String messageId = DateTime.now().millisecondsSinceEpoch.toString();
-      List<String> ids = [currentUid, receiverId];
-      ids.sort();
+      List<String> ids = [currentUid, receiverId]..sort();
       String chatRoomId = ids.join("_");
-
-      // 🌟 THE FIX: Chat Image Compression
       File compressedImage = await _compressImageFile(imageFile);
-
       String imageUrl =
           await (await _storage
                   .ref()
@@ -643,12 +872,15 @@ class FirestoreMethods {
             'timestamp': FieldValue.serverTimestamp(),
             'deletedFor': [],
           });
-      await _firestore.collection('chat_rooms').doc(chatRoomId).update({
+
+      await _firestore.collection('chat_rooms').doc(chatRoomId).set({
+        'chatRoomId': chatRoomId,
+        'users': ids,
         'lastMessage': '📷 Image',
         'lastMessageSender': currentUid,
         'isRead': false,
         'timestamp': FieldValue.serverTimestamp(),
-      });
+      }, SetOptions(merge: true));
     } catch (e) {
       debugPrint("Error: $e");
     }
@@ -662,10 +894,8 @@ class FirestoreMethods {
     try {
       String currentUid = _auth.currentUser!.uid;
       String messageId = DateTime.now().millisecondsSinceEpoch.toString();
-      List<String> ids = [currentUid, receiverId];
-      ids.sort();
+      List<String> ids = [currentUid, receiverId]..sort();
       String chatRoomId = ids.join("_");
-
       String audioUrl =
           await (await _storage
                   .ref()
@@ -692,12 +922,15 @@ class FirestoreMethods {
             'timestamp': FieldValue.serverTimestamp(),
             'deletedFor': [],
           });
-      await _firestore.collection('chat_rooms').doc(chatRoomId).update({
+
+      await _firestore.collection('chat_rooms').doc(chatRoomId).set({
+        'chatRoomId': chatRoomId,
+        'users': ids,
         'lastMessage': '🎤 Voice Note',
         'lastMessageSender': currentUid,
         'isRead': false,
         'timestamp': FieldValue.serverTimestamp(),
-      });
+      }, SetOptions(merge: true));
     } catch (e) {
       debugPrint("Error: $e");
     }
@@ -712,10 +945,8 @@ class FirestoreMethods {
     try {
       String currentUid = _auth.currentUser!.uid;
       String messageId = DateTime.now().millisecondsSinceEpoch.toString();
-      List<String> ids = [currentUid, receiverId];
-      ids.sort();
+      List<String> ids = [currentUid, receiverId]..sort();
       String chatRoomId = ids.join("_");
-
       String fileUrl =
           await (await _storage
                   .ref()
@@ -743,12 +974,15 @@ class FirestoreMethods {
             'timestamp': FieldValue.serverTimestamp(),
             'deletedFor': [],
           });
-      await _firestore.collection('chat_rooms').doc(chatRoomId).update({
+
+      await _firestore.collection('chat_rooms').doc(chatRoomId).set({
+        'chatRoomId': chatRoomId,
+        'users': ids,
         'lastMessage': '📄 Document',
         'lastMessageSender': currentUid,
         'isRead': false,
         'timestamp': FieldValue.serverTimestamp(),
-      });
+      }, SetOptions(merge: true));
     } catch (e) {
       debugPrint("Error: $e");
     }
@@ -763,10 +997,8 @@ class FirestoreMethods {
     try {
       String currentUid = _auth.currentUser!.uid;
       String messageId = DateTime.now().millisecondsSinceEpoch.toString();
-      List<String> ids = [currentUid, receiverId];
-      ids.sort();
+      List<String> ids = [currentUid, receiverId]..sort();
       String chatRoomId = ids.join("_");
-
       String mapsUrl =
           "https://www.google.com/maps/search/?api=1&query=$lat,$lng";
 
@@ -786,12 +1018,15 @@ class FirestoreMethods {
             'timestamp': FieldValue.serverTimestamp(),
             'deletedFor': [],
           });
-      await _firestore.collection('chat_rooms').doc(chatRoomId).update({
+
+      await _firestore.collection('chat_rooms').doc(chatRoomId).set({
+        'chatRoomId': chatRoomId,
+        'users': ids,
         'lastMessage': '📍 Location',
         'lastMessageSender': currentUid,
         'isRead': false,
         'timestamp': FieldValue.serverTimestamp(),
-      });
+      }, SetOptions(merge: true));
     } catch (e) {
       debugPrint("Error: $e");
     }
@@ -812,10 +1047,11 @@ class FirestoreMethods {
             .collection('messages')
             .doc(messageId)
             .delete();
-        if (isLastMessage)
+        if (isLastMessage) {
           await _firestore.collection('chat_rooms').doc(chatRoomId).update({
             'lastMessage': '🚫 Message deleted',
           });
+        }
       } else {
         await _firestore
             .collection('chat_rooms')
@@ -932,8 +1168,7 @@ class FirestoreMethods {
     try {
       String currentUid = _auth.currentUser!.uid;
       String messageId = DateTime.now().millisecondsSinceEpoch.toString();
-      List<String> ids = [currentUid, receiverId];
-      ids.sort();
+      List<String> ids = [currentUid, receiverId]..sort();
       String chatRoomId = ids.join("_");
 
       await _firestore
@@ -953,6 +1188,7 @@ class FirestoreMethods {
             'timestamp': FieldValue.serverTimestamp(),
             'deletedFor': [],
           });
+
       await _firestore.collection('chat_rooms').doc(chatRoomId).set({
         'chatRoomId': chatRoomId,
         'users': ids,
@@ -981,10 +1217,10 @@ class FirestoreMethods {
 
   Future<void> saveBubbleNote(String noteText) async {
     try {
-      await _firestore.collection('users').doc(_auth.currentUser!.uid).update({
+      await _firestore.collection('users').doc(_auth.currentUser!.uid).set({
         'bubbleNote': noteText,
         'bubbleNoteTime': FieldValue.serverTimestamp(),
-      });
+      }, SetOptions(merge: true));
     } catch (e) {
       debugPrint("Error: $e");
     }
@@ -1015,7 +1251,6 @@ class FirestoreMethods {
   // ==========================================
   // 👨‍👩‍👧‍👦 GROUP CHAT METHODS
   // ==========================================
-
   Future<bool> createGroupChat({
     required String groupName,
     required List<String> memberIds,
@@ -1040,16 +1275,14 @@ class FirestoreMethods {
       });
       return true;
     } catch (e) {
-      debugPrint("Error creating group: $e");
+      debugPrint("Error: $e");
       return false;
     }
   }
 
   Future<bool> updateGroupProfilePic(String groupId, File imageFile) async {
     try {
-      // 🌟 THE FIX: Group Profile Pic Compression
       File compressedImage = await _compressImageFile(imageFile);
-
       String imageUrl =
           await (await _storage
                   .ref()
@@ -1058,7 +1291,6 @@ class FirestoreMethods {
                   .putFile(compressedImage))
               .ref
               .getDownloadURL();
-
       await _firestore.collection('chat_rooms').doc(groupId).update({
         'groupPic': imageUrl,
       });
@@ -1147,10 +1379,7 @@ class FirestoreMethods {
     try {
       String messageId = const Uuid().v1();
       String currentUid = _auth.currentUser!.uid;
-
-      // 🌟 THE FIX: Group Image Compression
       File compressedImage = await _compressImageFile(imageFile);
-
       String imageUrl =
           await (await _storage
                   .ref()
@@ -1333,10 +1562,11 @@ class FirestoreMethods {
             .collection('messages')
             .doc(messageId)
             .delete();
-        if (isLastMessage)
+        if (isLastMessage) {
           await _firestore.collection('chat_rooms').doc(groupId).update({
             'lastMessage': '🚫 Message deleted',
           });
+        }
       } else {
         await _firestore
             .collection('chat_rooms')
@@ -1441,9 +1671,12 @@ class FirestoreMethods {
           (opt['votes'] as List).remove(currentUid);
         }
         (options[optionIndex]['votes'] as List).add(currentUid);
-
         transaction.update(msgRef, {'options': options});
       });
+
+      await _firestore.collection('users').doc(currentUid).set({
+        'coins': FieldValue.increment(1.0),
+      }, SetOptions(merge: true));
     } catch (e) {
       debugPrint("Error: $e");
     }
@@ -1469,9 +1702,49 @@ class FirestoreMethods {
     }
   }
 
-  // ==========================================
-  // 🌟 HIGHLIGHTS METHODS
-  // ==========================================
+  Future<String> createMatrimonyProfile({
+    required String name,
+    required String gender,
+    required String age,
+    required String height,
+    required String gotra,
+    required String education,
+    required String profession,
+    required String village,
+    required File imageFile,
+  }) async {
+    try {
+      String uid = _auth.currentUser!.uid;
+      String profileId = uid;
+      File compressedImage = await _compressImageFile(imageFile);
+      String imageUrl =
+          await (await _storage
+                  .ref()
+                  .child('matrimony_pics')
+                  .child(profileId)
+                  .putFile(compressedImage))
+              .ref
+              .getDownloadURL();
+
+      await _firestore.collection('matrimony_profiles').doc(profileId).set({
+        'uid': uid,
+        'profileId': profileId,
+        'name': name,
+        'gender': gender,
+        'age': age,
+        'height': height,
+        'gotra': gotra,
+        'education': education,
+        'profession': profession,
+        'village': village,
+        'photoUrl': imageUrl,
+        'timestamp': FieldValue.serverTimestamp(),
+      });
+      return "success";
+    } catch (e) {
+      return e.toString();
+    }
+  }
 
   Future<String> createHighlight(
     String title,

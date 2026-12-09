@@ -1,18 +1,19 @@
 // lib/screens/search/banjara_radar_screen.dart
-// ignore_for_file: unused_import, use_build_context_synchronously
+// ignore_for_file: use_build_context_synchronously
 
 import 'dart:async';
-import 'dart:convert';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
+import 'package:flutter/cupertino.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
-import 'package:cached_network_image/cached_network_image.dart'; // 🌟 THE FIX: Missing import added!
+import 'package:cached_network_image/cached_network_image.dart';
+import 'package:google_fonts/google_fonts.dart';
+import 'package:url_launcher/url_launcher.dart';
 
-import '../../utils/constants.dart';
 import '../profile/profile_screen.dart';
 import '../chat/chat_room_screen.dart';
 
@@ -23,16 +24,18 @@ class BanjaraRadarScreen extends StatefulWidget {
   State<BanjaraRadarScreen> createState() => _BanjaraRadarScreenState();
 }
 
-class _BanjaraRadarScreenState extends State<BanjaraRadarScreen> {
+class _BanjaraRadarScreenState extends State<BanjaraRadarScreen>
+    with TickerProviderStateMixin, WidgetsBindingObserver {
   final String currentUid = FirebaseAuth.instance.currentUser!.uid;
 
   GoogleMapController? _mapController;
   Position? _currentPosition;
   Set<Marker> _markers = {};
   List<Map<String, dynamic>> _nearbyDataList = [];
+  List<dynamic> _myFollowingList = [];
 
   bool _isLocating = true;
-  String _statusText = "Starting Banjara Radar... 🛰️";
+  String _statusText = "Initializing Banjara Radar... 🛰️";
 
   Map<String, dynamic>? _myUserData;
   bool _isGhostMode = false;
@@ -41,29 +44,59 @@ class _BanjaraRadarScreenState extends State<BanjaraRadarScreen> {
   String _searchQuery = "";
 
   StreamSubscription<QuerySnapshot>? _usersSubscription;
+  StreamSubscription<Position>?
+  _positionStreamSubscription; // 🌟 NEW: Live Tracking Stream
+
+  late AnimationController _radarAnimationController;
+  bool _isAppInForeground = true;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+
+    _radarAnimationController = AnimationController(
+      vsync: this,
+      duration: const Duration(seconds: 3),
+    )..repeat();
     _initMapAndLocation();
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _radarAnimationController.dispose();
     _usersSubscription?.cancel();
+    _positionStreamSubscription?.cancel(); // 🌟 NEW: ట్రాకింగ్ ఆపేయడానికి
     _mapController?.dispose();
     super.dispose();
   }
 
-  // 📍 1. లొకేషన్ పర్మిషన్స్ మరియు ఘోస్ట్ మోడ్ చెక్
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    super.didChangeAppLifecycleState(state);
+    if (state == AppLifecycleState.resumed) {
+      _isAppInForeground = true;
+      _listenToNearbyData();
+      _startLiveLocationTracking(); // 🌟 యాప్ ఓపెన్ చేయగానే మళ్ళీ లైవ్ ట్రాకింగ్ మొదలు
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive) {
+      _isAppInForeground = false;
+      _usersSubscription?.cancel();
+      _positionStreamSubscription
+          ?.cancel(); // 🌟 బ్యాక్గ్రౌండ్ లో బ్యాటరీ సేవ్ చేయడానికి ఆపేస్తాం
+    }
+  }
+
   Future<void> _initMapAndLocation() async {
     bool serviceEnabled = await Geolocator.isLocationServiceEnabled();
     if (!serviceEnabled) {
-      if (mounted)
+      if (mounted) {
         setState(() {
           _isLocating = false;
           _statusText = "Please enable GPS Location services.";
         });
+      }
       return;
     }
 
@@ -72,15 +105,17 @@ class _BanjaraRadarScreenState extends State<BanjaraRadarScreen> {
       permission = await Geolocator.requestPermission();
       if (permission == LocationPermission.denied ||
           permission == LocationPermission.deniedForever) {
-        if (mounted)
+        if (mounted) {
           setState(() {
             _isLocating = false;
             _statusText = "Location permission denied.";
           });
+        }
         return;
       }
     }
 
+    // ఫస్ట్ టైమ్ ఓపెన్ చేసినప్పుడు కరెంట్ లొకేషన్ తెచ్చుకుంటాం
     Position pos = await Geolocator.getCurrentPosition(
       locationSettings: const LocationSettings(accuracy: LocationAccuracy.high),
     );
@@ -92,6 +127,7 @@ class _BanjaraRadarScreenState extends State<BanjaraRadarScreen> {
     if (myDoc.exists) {
       _myUserData = myDoc.data();
       _isGhostMode = _myUserData?['isGhostMode'] ?? false;
+      _myFollowingList = _myUserData?['following'] ?? [];
     }
 
     if (!_isGhostMode) {
@@ -107,19 +143,56 @@ class _BanjaraRadarScreenState extends State<BanjaraRadarScreen> {
         _isLocating = false;
       });
       _listenToNearbyData();
+      _startLiveLocationTracking(); // 🌟 లైవ్ ట్రాకింగ్ స్టార్ట్ చేస్తాం
     }
   }
 
-  // 📡 2. ఫైర్‌బేస్ నుండి డేటా తెచ్చుకుని మ్యాప్ & లిస్ట్ కి ఇవ్వడం
+  // 🌟 THE FIX: ఎప్పటికప్పుడు లైవ్ లొకేషన్ తీసుకునే ఫంక్షన్!
+  void _startLiveLocationTracking() {
+    _positionStreamSubscription?.cancel();
+
+    // ప్రతి 100 మీటర్లు కదిలినా లేదా టైమ్ గడిచినా లొకేషన్ అప్‌డేట్ అవుతుంది
+    final LocationSettings locationSettings = const LocationSettings(
+      accuracy: LocationAccuracy.high,
+      distanceFilter: 100, // 100 meters కదిలితే అప్‌‌డేట్
+    );
+
+    _positionStreamSubscription =
+        Geolocator.getPositionStream(
+          locationSettings: locationSettings,
+        ).listen((Position? position) async {
+          if (position != null && _isAppInForeground) {
+            if (mounted) {
+              setState(() {
+                _currentPosition = position;
+              });
+            }
+
+            // Ghost Mode లేకపోతేనే వాళ్ల కొత్త లొకేషన్ ని ఫైర్‌బేస్ లో సేవ్ చేస్తాం (వేరే వాళ్ళకి కనపడటానికి)
+            if (!_isGhostMode) {
+              await FirebaseFirestore.instance
+                  .collection('users')
+                  .doc(currentUid)
+                  .update({
+                    'latitude': position.latitude,
+                    'longitude': position.longitude,
+                  });
+            }
+          }
+        });
+  }
+
   void _listenToNearbyData() {
+    _usersSubscription?.cancel();
+
     _usersSubscription = FirebaseFirestore.instance
         .collection('users')
         .snapshots()
         .listen((snapshot) async {
-          if (_currentPosition == null) return;
+          if (_currentPosition == null || !_isAppInForeground) return;
 
           List<Map<String, dynamic>> tempList = [];
-          Set<Marker> tempMarkers = {};
+          List<Future<Marker?>> markerFutures = [];
 
           for (var doc in snapshot.docs) {
             if (doc.id == currentUid) continue;
@@ -139,81 +212,43 @@ class _BanjaraRadarScreenState extends State<BanjaraRadarScreen> {
               );
               double distanceInKm = distanceInMeters / 1000;
 
-              if (distanceInKm <= 50) {
-                String pinType = data['accountType'] ?? "user";
-                String surname = (data['gothra'] ?? "")
-                    .toString()
-                    .toLowerCase();
-                String village = (data['thanda'] ?? "")
-                    .toString()
-                    .toLowerCase();
+              String pinType = data['accountType'] ?? "user";
+              String surname = (data['gothra'] ?? "").toString().toLowerCase();
+              String village = (data['thanda'] ?? "").toString().toLowerCase();
 
-                bool shouldAdd = false;
+              bool shouldAddTitle = false;
 
-                if (_selectedFilter == "All Users" &&
-                    pinType != "event" &&
-                    pinType != "shop") {
-                  shouldAdd = true;
-                } else if (_selectedFilter == "Search by Surname" &&
-                    pinType != "event" &&
-                    pinType != "shop") {
-                  if (_searchQuery.isEmpty || surname.contains(_searchQuery))
-                    shouldAdd = true;
-                } else if (_selectedFilter == "Search by Village") {
-                  if (_searchQuery.isEmpty || village.contains(_searchQuery))
-                    shouldAdd = true;
-                } else if (_selectedFilter == "Nearby Events 🎪" &&
-                    pinType == "event") {
-                  shouldAdd = true;
-                } else if (_selectedFilter == "Local Shops 🛍️" &&
-                    pinType == "shop") {
-                  shouldAdd = true;
-                }
+              if (_selectedFilter == "All Users" &&
+                  pinType != "event" &&
+                  pinType != "shop") {
+                shouldAddTitle = true;
+              } else if (_selectedFilter == "Search by Surname" &&
+                  pinType != "event" &&
+                  pinType != "shop") {
+                if (_searchQuery.isEmpty || surname.contains(_searchQuery))
+                  shouldAddTitle = true;
+              } else if (_selectedFilter == "Search by Village") {
+                if (_searchQuery.isEmpty || village.contains(_searchQuery))
+                  shouldAddTitle = true;
+              } else if (_selectedFilter == "Nearby Events 🎪" &&
+                  pinType == "event") {
+                shouldAddTitle = true;
+              } else if (_selectedFilter == "Local Shops 🛍️" &&
+                  pinType == "shop") {
+                shouldAddTitle = true;
+              }
 
-                if (shouldAdd) {
-                  data['uid'] = doc.id;
-                  data['distance'] = distanceInKm.toStringAsFixed(1);
+              if (shouldAddTitle) {
+                data['uid'] = doc.id;
+                data['distance'] = distanceInKm.toStringAsFixed(1);
+
+                if (distanceInKm <= 100.0) {
                   tempList.add(data);
-
-                  BitmapDescriptor customIcon;
-                  String displayTitle = data['username'] ?? "User";
-
-                  if (pinType == "shop") {
-                    customIcon = await _getMarkerWithText(
-                      displayTitle,
-                      Colors.blue,
-                      "shop",
-                    );
-                  } else if (pinType == "event") {
-                    customIcon = await _getMarkerWithText(
-                      displayTitle,
-                      Colors.green,
-                      "event",
-                    );
-                  } else {
-                    String? pPic = data['profilePic'] ?? data['profilePicture'];
-                    String fallback = displayTitle.isNotEmpty
-                        ? displayTitle[0]
-                        : "U";
-                    customIcon = await _getUserProfileMarker(pPic, fallback);
-                  }
-
-                  tempMarkers.add(
-                    Marker(
-                      markerId: MarkerId(doc.id),
-                      position: LatLng(lat, lng),
-                      icon: customIcon,
-                      anchor: const Offset(0.5, 1.0),
-                      infoWindow: InfoWindow(
-                        title: displayTitle,
-                        snippet: "${data['distance']} KM away",
-                      ),
-                      onTap: () {
-                        _showPinDetailsPopup(data);
-                      },
-                    ),
-                  );
                 }
+
+                markerFutures.add(
+                  _buildMarkerAsync(doc.id, lat, lng, data, distanceInKm),
+                );
               }
             }
           }
@@ -224,7 +259,13 @@ class _BanjaraRadarScreenState extends State<BanjaraRadarScreen> {
             ).compareTo(double.parse(b['distance'])),
           );
 
-          if (mounted) {
+          var markerResults = await Future.wait(markerFutures);
+          Set<Marker> tempMarkers = {};
+          for (var m in markerResults) {
+            if (m != null && _isAppInForeground) tempMarkers.add(m);
+          }
+
+          if (mounted && _isAppInForeground) {
             setState(() {
               _nearbyDataList = tempList;
               _markers = tempMarkers;
@@ -233,9 +274,96 @@ class _BanjaraRadarScreenState extends State<BanjaraRadarScreen> {
         });
   }
 
-  // ---------------------------------------------------------
-  // 🌟 NEW: షాప్/ఈవెంట్ డిటైల్స్ మరియు డిలీట్ ఆప్షన్ (Popup)
-  // ---------------------------------------------------------
+  Future<Marker?> _buildMarkerAsync(
+    String docId,
+    double lat,
+    double lng,
+    Map<String, dynamic> data,
+    double distanceInKm,
+  ) async {
+    String pinType = data['accountType'] ?? "user";
+    String displayTitle = data['username'] ?? "User";
+    BitmapDescriptor customIcon;
+
+    if (pinType == "shop") {
+      customIcon = await _getMarkerWithText(
+        displayTitle,
+        Colors.blueAccent,
+        "shop",
+      );
+    } else if (pinType == "event") {
+      customIcon = await _getMarkerWithText(
+        displayTitle,
+        Colors.greenAccent.shade700,
+        "event",
+      );
+    } else {
+      String? pPic = data['profilePic'] ?? data['profilePicture'];
+      String fallback = displayTitle.isNotEmpty ? displayTitle[0] : "U";
+      customIcon = await _getUserProfileMarker(pPic, fallback);
+    }
+
+    return Marker(
+      markerId: MarkerId(docId),
+      position: LatLng(lat, lng),
+      icon: customIcon,
+      anchor: const Offset(0.5, 1.0),
+      infoWindow: InfoWindow(
+        title: displayTitle,
+        snippet: "${distanceInKm.toStringAsFixed(1)} KM away",
+      ),
+      onTap: () => _showPinDetailsPopup(data),
+    );
+  }
+
+  Future<void> _openGoogleMapsDirections(double destLat, double destLng) async {
+    if (_currentPosition == null) return;
+    double srcLat = _currentPosition!.latitude;
+    double srcLng = _currentPosition!.longitude;
+
+    final Uri url = Uri.parse(
+      'https://www.google.com/maps/dir/?api=1&origin=$srcLat,$srcLng&destination=$destLat,$destLng&travelmode=driving',
+    );
+
+    if (!await launchUrl(url, mode: LaunchMode.externalApplication)) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not open Google Maps')),
+        );
+      }
+    }
+  }
+
+  Future<void> _followUser(String targetUid) async {
+    try {
+      await FirebaseFirestore.instance
+          .collection('users')
+          .doc(currentUid)
+          .update({
+            'following': FieldValue.arrayUnion([targetUid]),
+          });
+      await FirebaseFirestore.instance
+          .collection('users')
+          .doc(targetUid)
+          .update({
+            'followers': FieldValue.arrayUnion([currentUid]),
+          });
+      if (mounted) {
+        setState(() {
+          _myFollowingList.add(targetUid);
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text("Followed successfully! 🎉"),
+            backgroundColor: Colors.green,
+          ),
+        );
+      }
+    } catch (e) {
+      debugPrint("Error following user: $e");
+    }
+  }
+
   void _showPinDetailsPopup(Map<String, dynamic> data) {
     String type = data['accountType'] ?? "user";
     String name = data['username'] ?? "Name";
@@ -243,22 +371,25 @@ class _BanjaraRadarScreenState extends State<BanjaraRadarScreen> {
     String distance = data['distance'] ?? "0";
     String uid = data['uid'];
     String ownerId = data['ownerId'] ?? "";
-    String image =
-        data['profilePic'] ?? ""; // 🌟 THE FIX: Here the variable is 'image'
+    String image = data['profilePic'] ?? "";
+    double lat = data['latitude'];
+    double lng = data['longitude'];
 
     bool isMine = ownerId == currentUid;
+    final navigator = Navigator.of(context);
 
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
+      useRootNavigator: true,
       backgroundColor: Colors.transparent,
       builder: (ctx) {
         final isDark = Theme.of(context).brightness == Brightness.dark;
         return Container(
-          padding: const EdgeInsets.all(20),
+          padding: const EdgeInsets.all(24),
           decoration: BoxDecoration(
-            color: isDark ? Colors.grey[900] : Colors.white,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+            color: isDark ? const Color(0xFF1C1C1E) : Colors.white,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
           ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -269,137 +400,159 @@ class _BanjaraRadarScreenState extends State<BanjaraRadarScreen> {
                   width: 40,
                   height: 5,
                   decoration: BoxDecoration(
-                    color: Colors.grey[600],
+                    color: Colors.grey.shade600,
                     borderRadius: BorderRadius.circular(10),
                   ),
                 ),
               ),
-              const SizedBox(height: 20),
+              const SizedBox(height: 25),
               Row(
                 children: [
                   CircleAvatar(
-                    radius: 35,
+                    radius: 32,
                     backgroundColor: type == 'shop'
-                        ? Colors.blue
+                        ? Colors.blueAccent
                         : (type == 'event' ? Colors.green : Colors.grey),
-                    // 🌟 THE FIX: Used CachedNetworkImageProvider with correct variable 'image'
                     backgroundImage: image.isNotEmpty
                         ? CachedNetworkImageProvider(image)
                         : null,
                     child: image.isEmpty
                         ? Icon(
                             type == 'shop'
-                                ? Icons.storefront
+                                ? Icons.storefront_rounded
                                 : (type == 'event'
-                                      ? Icons.event
-                                      : Icons.person),
+                                      ? CupertinoIcons.flag
+                                      : CupertinoIcons.person),
                             color: Colors.white,
-                            size: 35,
+                            size: 30,
                           )
                         : null,
                   ),
-                  const SizedBox(width: 15),
+                  const SizedBox(width: 16),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
                           name,
-                          style: const TextStyle(
-                            fontSize: 20,
+                          style: GoogleFonts.inter(
+                            fontSize: 18,
                             fontWeight: FontWeight.bold,
                           ),
                         ),
-                        const SizedBox(height: 5),
+                        const SizedBox(height: 4),
                         Text(
                           "${type.toUpperCase()} • $distance KM Away 📍",
-                          style: const TextStyle(
+                          style: GoogleFonts.inter(
                             color: Colors.blueAccent,
                             fontSize: 13,
-                            fontWeight: FontWeight.bold,
+                            fontWeight: FontWeight.w600,
                           ),
                         ),
                       ],
                     ),
                   ),
+                  IconButton(
+                    icon: const Icon(
+                      CupertinoIcons.location_circle_fill,
+                      color: Colors.blueAccent,
+                      size: 35,
+                    ),
+                    onPressed: () => _openGoogleMapsDirections(lat, lng),
+                  ),
                 ],
               ),
               const SizedBox(height: 20),
-
               if (type == 'shop' || type == 'event') ...[
-                const Text(
-                  "Description / Details:",
-                  style: TextStyle(
-                    fontWeight: FontWeight.bold,
-                    fontSize: 16,
+                Text(
+                  "Details:",
+                  style: GoogleFonts.inter(
+                    fontWeight: FontWeight.w600,
+                    fontSize: 14,
                     color: Colors.grey,
                   ),
                 ),
-                const SizedBox(height: 8),
+                const SizedBox(height: 6),
                 Text(
                   desc,
-                  style: TextStyle(
+                  style: GoogleFonts.inter(
                     fontSize: 15,
                     color: isDark ? Colors.white70 : Colors.black87,
                   ),
                 ),
                 const SizedBox(height: 30),
               ],
-
               if (isMine)
                 SizedBox(
                   width: double.infinity,
+                  height: 48,
                   child: ElevatedButton.icon(
                     style: ElevatedButton.styleFrom(
                       backgroundColor: Colors.redAccent,
-                      padding: const EdgeInsets.symmetric(vertical: 12),
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(12),
                       ),
+                      elevation: 0,
                     ),
-                    icon: const Icon(Icons.delete_forever, color: Colors.white),
-                    label: const Text(
+                    icon: const Icon(CupertinoIcons.trash, color: Colors.white),
+                    label: Text(
                       "Delete this Pin",
-                      style: TextStyle(
+                      style: GoogleFonts.inter(
                         color: Colors.white,
-                        fontSize: 16,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                    onPressed: () async {
-                      Navigator.pop(ctx);
-                      _deletePin(uid);
-                    },
-                  ),
-                )
-              else if (type == "user")
-                SizedBox(
-                  width: double.infinity,
-                  child: ElevatedButton.icon(
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: Colors.blueAccent,
-                      padding: const EdgeInsets.symmetric(vertical: 12),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                    ),
-                    icon: const Icon(Icons.person, color: Colors.white),
-                    label: const Text(
-                      "View Profile",
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 16,
                         fontWeight: FontWeight.bold,
                       ),
                     ),
                     onPressed: () {
-                      Navigator.pop(ctx);
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (_) => ProfileScreen(userId: uid),
-                        ),
-                      );
+                      navigator.pop();
+                      _deletePin(uid);
+                    },
+                  ),
+                )
+              else
+                SizedBox(
+                  width: double.infinity,
+                  height: 48,
+                  child: ElevatedButton.icon(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: Colors.blueAccent,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      elevation: 0,
+                    ),
+                    icon: Icon(
+                      type == "user"
+                          ? CupertinoIcons.person
+                          : CupertinoIcons.chat_bubble,
+                      color: Colors.white,
+                    ),
+                    label: Text(
+                      type == "user" ? "View Profile" : "Chat / Inquire",
+                      style: GoogleFonts.inter(
+                        color: Colors.white,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    onPressed: () {
+                      navigator.pop();
+                      if (type == "user") {
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) => ProfileScreen(userId: uid),
+                          ),
+                        );
+                      } else {
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) => ChatRoomScreen(
+                              receiverUid: ownerId.isNotEmpty ? ownerId : uid,
+                              receiverUsername: name,
+                            ),
+                          ),
+                        );
+                      }
                     },
                   ),
                 ),
@@ -410,23 +563,24 @@ class _BanjaraRadarScreenState extends State<BanjaraRadarScreen> {
     );
   }
 
-  // 🗑️ పిన్ డిలీట్ ఫంక్షన్
   Future<void> _deletePin(String uid) async {
-    bool? confirm = await showDialog<bool>(
+    final messenger = ScaffoldMessenger.of(context);
+    bool? confirm = await showCupertinoDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
+      builder: (ctx) => CupertinoAlertDialog(
         title: const Text("Delete Pin?"),
         content: const Text(
-          "Are you sure you want to delete this pin from the map?",
+          "Are you sure you want to delete this pin from the radar map?",
         ),
         actions: [
-          TextButton(
+          CupertinoDialogAction(
             onPressed: () => Navigator.pop(ctx, false),
             child: const Text("Cancel"),
           ),
-          TextButton(
+          CupertinoDialogAction(
+            isDestructiveAction: true,
             onPressed: () => Navigator.pop(ctx, true),
-            child: const Text("Delete", style: TextStyle(color: Colors.red)),
+            child: const Text("Delete"),
           ),
         ],
       ),
@@ -434,17 +588,20 @@ class _BanjaraRadarScreenState extends State<BanjaraRadarScreen> {
 
     if (confirm == true) {
       await FirebaseFirestore.instance.collection('users').doc(uid).delete();
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text("🗑️ Pin deleted successfully!")),
-        );
-      }
+      messenger.showSnackBar(
+        const SnackBar(
+          content: Text("🗑️ Pin deleted successfully!"),
+          backgroundColor: Colors.green,
+        ),
+      );
     }
   }
 
-  // 👻 3. ఘోస్ట్ మోడ్ టోగుల్
   Future<void> _toggleGhostMode() async {
+    final messenger = ScaffoldMessenger.of(context);
     setState(() => _isGhostMode = !_isGhostMode);
+
+    // Ghost Mode ఆన్ చేస్తే ఫైర్ బేస్ లో ఉన్న లాస్ట్ లొకేషన్ ని కూడా డిలీట్ చేస్తాం (పూర్తిగా ఇన్విజిబుల్)
     await FirebaseFirestore.instance
         .collection('users')
         .doc(currentUid)
@@ -457,23 +614,25 @@ class _BanjaraRadarScreenState extends State<BanjaraRadarScreen> {
               ? FieldValue.delete()
               : _currentPosition?.longitude,
         });
-    ScaffoldMessenger.of(context).showSnackBar(
+    messenger.showSnackBar(
       SnackBar(
         content: Text(
           _isGhostMode
-              ? "👻 Ghost Mode ON: Invisible"
-              : "📍 Ghost Mode OFF: Visible",
+              ? "👻 Ghost Mode ON: You are invisible"
+              : "📍 Ghost Mode OFF: You are visible",
         ),
         backgroundColor: _isGhostMode ? Colors.purple : Colors.green,
       ),
     );
   }
 
-  // ➕ 4. ADD SHOP / EVENT FORM
   void _showAddPinForm() {
     if (_currentPosition == null) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text("📍 లొకేషన్ లోడ్ అయ్యే వరకు ఆగండి బాస్!")),
+        const SnackBar(
+          content: Text("📍 Waiting for location..."),
+          backgroundColor: Colors.orangeAccent,
+        ),
       );
       return;
     }
@@ -482,6 +641,7 @@ class _BanjaraRadarScreenState extends State<BanjaraRadarScreen> {
     final infoController = TextEditingController();
     String pinType = "shop";
     DateTime selectedEndDateTime = DateTime.now().add(const Duration(days: 1));
+    final messenger = ScaffoldMessenger.of(context);
 
     showDialog(
       context: context,
@@ -490,9 +650,9 @@ class _BanjaraRadarScreenState extends State<BanjaraRadarScreen> {
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(20),
           ),
-          title: const Text(
-            "➕ Add Shop / Event on Map",
-            style: TextStyle(fontWeight: FontWeight.bold),
+          title: Text(
+            "➕ Add Radar Pin",
+            style: GoogleFonts.inter(fontWeight: FontWeight.bold, fontSize: 18),
           ),
           content: SingleChildScrollView(
             child: Column(
@@ -515,15 +675,15 @@ class _BanjaraRadarScreenState extends State<BanjaraRadarScreen> {
                     if (val != null) setModalState(() => pinType = val);
                   },
                 ),
-                const SizedBox(height: 10),
+                const SizedBox(height: 12),
                 TextField(
                   controller: nameController,
                   decoration: const InputDecoration(
-                    labelText: "Name (పేరు)",
+                    labelText: "Title / Name",
                     border: OutlineInputBorder(),
                   ),
                 ),
-                const SizedBox(height: 10),
+                const SizedBox(height: 12),
                 TextField(
                   controller: infoController,
                   maxLines: 2,
@@ -532,26 +692,29 @@ class _BanjaraRadarScreenState extends State<BanjaraRadarScreen> {
                     border: OutlineInputBorder(),
                   ),
                 ),
-
                 if (pinType == "event") ...[
-                  const SizedBox(height: 15),
+                  const SizedBox(height: 14),
                   const Align(
                     alignment: Alignment.centerLeft,
                     child: Text(
-                      "Event Ends on (ముగింపు సమయం):",
+                      "Event Ends on:",
                       style: TextStyle(
                         fontWeight: FontWeight.bold,
                         fontSize: 13,
                       ),
                     ),
                   ),
-                  const SizedBox(height: 5),
+                  const SizedBox(height: 6),
                   Card(
                     color: Colors.orange.shade50,
+                    elevation: 0,
                     child: ListTile(
-                      leading: const Icon(Icons.alarm, color: Colors.orange),
+                      leading: const Icon(
+                        CupertinoIcons.alarm,
+                        color: Colors.orange,
+                      ),
                       title: Text(
-                        "${selectedEndDateTime.day}/${selectedEndDateTime.month}/${selectedEndDateTime.year}  -  ${TimeOfDay.fromDateTime(selectedEndDateTime).format(context)}",
+                        "${selectedEndDateTime.day}/${selectedEndDateTime.month}/${selectedEndDateTime.year} - ${TimeOfDay.fromDateTime(selectedEndDateTime).format(context)}",
                         style: const TextStyle(
                           fontWeight: FontWeight.bold,
                           fontSize: 13,
@@ -559,7 +722,7 @@ class _BanjaraRadarScreenState extends State<BanjaraRadarScreen> {
                         ),
                       ),
                       trailing: const Icon(
-                        Icons.edit,
+                        CupertinoIcons.pencil,
                         size: 18,
                         color: Colors.orange,
                       ),
@@ -572,7 +735,6 @@ class _BanjaraRadarScreenState extends State<BanjaraRadarScreen> {
                             const Duration(days: 90),
                           ),
                         );
-
                         if (pickedDate != null) {
                           TimeOfDay? pickedTime = await showTimePicker(
                             context: context,
@@ -580,7 +742,6 @@ class _BanjaraRadarScreenState extends State<BanjaraRadarScreen> {
                               selectedEndDateTime,
                             ),
                           );
-
                           if (pickedTime != null) {
                             setModalState(() {
                               selectedEndDateTime = DateTime(
@@ -597,11 +758,6 @@ class _BanjaraRadarScreenState extends State<BanjaraRadarScreen> {
                     ),
                   ),
                 ],
-                const SizedBox(height: 10),
-                Text(
-                  "📌 Note: మీ కరెంట్ లొకేషన్‌లోనే ఈ పిన్ యాడ్ అవుతుంది.",
-                  style: TextStyle(color: Colors.grey.shade600, fontSize: 12),
-                ),
               ],
             ),
           ),
@@ -633,15 +789,14 @@ class _BanjaraRadarScreenState extends State<BanjaraRadarScreen> {
                       : null,
                 });
 
-                if (mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text(
-                        "🎉 ${pinType.toUpperCase()} యాడ్ అయ్యింది!",
-                      ),
+                messenger.showSnackBar(
+                  SnackBar(
+                    content: Text(
+                      "🎉 ${pinType.toUpperCase()} Added to Radar Map!",
                     ),
-                  );
-                }
+                    backgroundColor: Colors.green,
+                  ),
+                );
               },
               child: const Text(
                 "ADD PIN",
@@ -654,9 +809,6 @@ class _BanjaraRadarScreenState extends State<BanjaraRadarScreen> {
     );
   }
 
-  // ---------------------------------------------------------
-  // 🎨 5. మార్కర్స్ డిజైన్ ఫంక్షన్స్ (సూది పిన్స్ & ప్రొఫైల్ పిక్స్)
-  // ---------------------------------------------------------
   Future<BitmapDescriptor> _getMarkerWithText(
     String name,
     Color pinColor,
@@ -664,19 +816,20 @@ class _BanjaraRadarScreenState extends State<BanjaraRadarScreen> {
   ) async {
     final ui.PictureRecorder pictureRecorder = ui.PictureRecorder();
     final Canvas canvas = Canvas(pictureRecorder);
-    const double boxWidth = 100.0,
-        boxHeight = 32.0,
+    const double boxWidth = 110.0,
+        boxHeight = 34.0,
         arrowWidth = 10.0,
         arrowHeight = 8.0,
         totalHeight = boxHeight + arrowHeight,
-        radius = 10.0;
+        radius = 12.0;
+
     final Paint fillPaint = Paint()
       ..color = pinColor
       ..style = PaintingStyle.fill;
     final Paint borderPaint = Paint()
       ..color = Colors.white
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.5;
+      ..strokeWidth = 2.0;
 
     final Path arrowPath = Path();
     arrowPath.moveTo((boxWidth / 2) - (arrowWidth / 2), boxHeight - 2);
@@ -694,13 +847,13 @@ class _BanjaraRadarScreenState extends State<BanjaraRadarScreen> {
     canvas.drawRRect(boxRect, borderPaint);
 
     String iconPrefix = type == "shop" ? "🏪 " : "🚩 ";
-    String cleanName = name.length > 7 ? '${name.substring(0, 5)}..' : name;
+    String cleanName = name.length > 8 ? '${name.substring(0, 6)}..' : name;
 
     TextPainter painter = TextPainter(textDirection: TextDirection.ltr);
     painter.text = TextSpan(
       text: iconPrefix + cleanName,
       style: const TextStyle(
-        fontSize: 10.5,
+        fontSize: 11.0,
         color: Colors.white,
         fontWeight: FontWeight.bold,
       ),
@@ -723,7 +876,7 @@ class _BanjaraRadarScreenState extends State<BanjaraRadarScreen> {
     String? imageSource,
     String fallbackLetter,
   ) async {
-    const double size = 38.0, totalHeight = 50.0;
+    const double size = 42.0, totalHeight = 56.0;
     final ui.PictureRecorder pictureRecorder = ui.PictureRecorder();
     final Canvas canvas = Canvas(pictureRecorder);
     final Paint paint = Paint()..isAntiAlias = true;
@@ -733,7 +886,7 @@ class _BanjaraRadarScreenState extends State<BanjaraRadarScreen> {
     pinPath.lineTo((size / 2) - 6, size - 4);
     pinPath.lineTo((size / 2) + 6, size - 4);
     pinPath.close();
-    paint.color = Colors.orange.shade800;
+    paint.color = const Color(0xFFE1306C);
     canvas.drawPath(pinPath, paint);
 
     canvas.drawCircle(const Offset(size / 2, size / 2), size / 2, paint);
@@ -771,7 +924,7 @@ class _BanjaraRadarScreenState extends State<BanjaraRadarScreen> {
           });
           stream.addListener(listener);
           imageBytes = await bytesCompleter.future.timeout(
-            const Duration(seconds: 5),
+            const Duration(seconds: 2),
             onTimeout: () => Uint8List(0),
           );
         }
@@ -797,13 +950,13 @@ class _BanjaraRadarScreenState extends State<BanjaraRadarScreen> {
     }
 
     if (!imgLoaded) {
-      paint.color = Colors.orange.shade400;
+      paint.color = Colors.orangeAccent;
       canvas.drawRect(const Rect.fromLTWH(2, 2, size - 4, size - 4), paint);
       TextPainter painter = TextPainter(textDirection: TextDirection.ltr);
       painter.text = TextSpan(
         text: fallbackLetter.toUpperCase(),
         style: const TextStyle(
-          fontSize: 16.0,
+          fontSize: 18.0,
           color: Colors.white,
           fontWeight: FontWeight.bold,
         ),
@@ -823,26 +976,34 @@ class _BanjaraRadarScreenState extends State<BanjaraRadarScreen> {
     return BitmapDescriptor.bytes(data!.buffer.asUint8List());
   }
 
-  // ---------------------------------------------------------
-  // 📱 6. స్క్రీన్ UI (Split Screen)
-  // ---------------------------------------------------------
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final textColor = isDark ? Colors.white : Colors.black;
+    final cardColor = isDark ? const Color(0xFF1C1C1E) : Colors.white;
 
     return Scaffold(
       backgroundColor: isDark ? Colors.black : Colors.white,
       drawer: _buildFilterDrawer(isDark),
       appBar: AppBar(
-        backgroundColor: isDark ? Colors.grey[900] : Colors.white,
+        backgroundColor: isDark ? const Color(0xFF1C1C1E) : Colors.white,
+        elevation: 0,
+        centerTitle: true,
+        iconTheme: IconThemeData(color: textColor),
         title: Text(
-          "Banjara Radar 📡 ($_selectedFilter)",
-          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+          "Banjara Radar 📡",
+          style: GoogleFonts.inter(
+            fontWeight: FontWeight.w700,
+            fontSize: 17,
+            color: textColor,
+          ),
         ),
         actions: [
           IconButton(
             icon: Icon(
-              _isGhostMode ? Icons.visibility_off : Icons.visibility,
+              _isGhostMode
+                  ? CupertinoIcons.eye_slash_fill
+                  : CupertinoIcons.eye_fill,
               color: _isGhostMode ? Colors.purple : Colors.green,
             ),
             onPressed: _toggleGhostMode,
@@ -854,279 +1015,516 @@ class _BanjaraRadarScreenState extends State<BanjaraRadarScreen> {
               child: Column(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  const CircularProgressIndicator(),
-                  const SizedBox(height: 10),
-                  Text(_statusText),
+                  const CupertinoActivityIndicator(radius: 14),
+                  const SizedBox(height: 12),
+                  Text(
+                    _statusText,
+                    style: GoogleFonts.inter(color: Colors.grey),
+                  ),
                 ],
               ),
             )
           : _currentPosition == null
-          ? const Center(child: Text("Location required to use Radar."))
-          : Column(
+          ? Center(
+              child: Text(
+                "Location required to use Radar.",
+                style: GoogleFonts.inter(color: Colors.grey),
+              ),
+            )
+          : Stack(
               children: [
-                Expanded(
-                  flex: 45,
-                  child: Stack(
-                    children: [
-                      GoogleMap(
-                        initialCameraPosition: CameraPosition(
-                          target: LatLng(
-                            _currentPosition!.latitude,
-                            _currentPosition!.longitude,
-                          ),
-                          zoom: 12,
-                        ),
-                        myLocationEnabled: !_isGhostMode,
-                        zoomControlsEnabled: false,
-                        onMapCreated: (controller) =>
-                            _mapController = controller,
-                        markers: _markers,
-                      ),
+                GoogleMap(
+                  initialCameraPosition: CameraPosition(
+                    target: LatLng(
+                      _currentPosition!.latitude,
+                      _currentPosition!.longitude,
+                    ),
+                    zoom: 13,
+                  ),
+                  myLocationEnabled:
+                      !_isGhostMode, // Ghost mode లో వాడి సొంత లొకేషన్ మార్క్ కూడా మ్యాప్ లో పడదు
+                  zoomControlsEnabled: false,
+                  compassEnabled: false,
+                  myLocationButtonEnabled: false,
+                  onMapCreated: (controller) => _mapController = controller,
+                  markers: _markers,
+                ),
 
-                      if (_selectedFilter == "Search by Surname" ||
-                          _selectedFilter == "Search by Village")
-                        Positioned(
-                          top: 10,
-                          left: 15,
-                          right: 15,
-                          child: Card(
-                            elevation: 4,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(10),
-                            ),
-                            child: TextField(
-                              onChanged: (val) {
-                                setState(
-                                  () => _searchQuery = val.toLowerCase(),
-                                );
-                              },
-                              decoration: InputDecoration(
-                                hintText:
-                                    "Enter ${_selectedFilter == 'Search by Surname' ? 'Surname' : 'Village'}...",
-                                prefixIcon: const Icon(Icons.search),
-                                border: InputBorder.none,
-                                contentPadding: const EdgeInsets.symmetric(
-                                  horizontal: 15,
-                                  vertical: 15,
-                                ),
-                              ),
-                            ),
+                Positioned(
+                  top: 75,
+                  right: 16,
+                  child: AnimatedBuilder(
+                    animation: _radarAnimationController,
+                    builder: (context, child) {
+                      return Container(
+                        width: 20,
+                        height: 20,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: Colors.blueAccent.withValues(
+                            alpha: 1.0 - _radarAnimationController.value,
+                          ),
+                          border: Border.all(
+                            color: Colors.blueAccent,
+                            width: _radarAnimationController.value * 4,
                           ),
                         ),
-
-                      // 🌟 "Add Event/Shop" Button
-                      Positioned(
-                        bottom: 10,
-                        left: 10,
-                        child: FloatingActionButton.extended(
-                          heroTag: "add_pin_btn",
-                          backgroundColor: Colors.orange.shade700,
-                          onPressed: _showAddPinForm,
-                          icon: const Icon(
-                            Icons.add_location_alt_rounded,
-                            color: Colors.white,
-                            size: 20,
-                          ),
-                          label: const Text(
-                            "Add",
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                        ),
-                      ),
-
-                      // లొకేషన్ జూమ్ బటన్
-                      Positioned(
-                        bottom: 10,
-                        right: 10,
-                        child: FloatingActionButton(
-                          heroTag: "my_loc_btn",
-                          mini: true,
-                          backgroundColor: Colors.white,
-                          onPressed: () {
-                            _mapController?.animateCamera(
-                              CameraUpdate.newLatLngZoom(
-                                LatLng(
-                                  _currentPosition!.latitude,
-                                  _currentPosition!.longitude,
-                                ),
-                                13.0,
-                              ),
-                            );
-                          },
-                          child: const Icon(
-                            Icons.my_location,
-                            color: Colors.blue,
-                          ),
-                        ),
-                      ),
-                    ],
+                      );
+                    },
                   ),
                 ),
 
-                Container(
-                  height: 3,
-                  color: Colors.blueAccent.withValues(alpha: 0.5),
+                if (_selectedFilter == "Search by Surname" ||
+                    _selectedFilter == "Search by Village")
+                  Positioned(
+                    top: 16,
+                    left: 16,
+                    right: 16,
+                    child: Container(
+                      decoration: BoxDecoration(
+                        color: cardColor,
+                        borderRadius: BorderRadius.circular(14),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.1),
+                            blurRadius: 10,
+                          ),
+                        ],
+                      ),
+                      child: TextField(
+                        onChanged: (val) {
+                          setState(() => _searchQuery = val.toLowerCase());
+                        },
+                        style: GoogleFonts.inter(color: textColor),
+                        decoration: InputDecoration(
+                          hintText:
+                              "Search ${_selectedFilter == 'Search by Surname' ? 'Surname' : 'Village'}...",
+                          hintStyle: GoogleFonts.inter(color: Colors.grey),
+                          prefixIcon: const Icon(
+                            CupertinoIcons.search,
+                            color: Colors.grey,
+                          ),
+                          border: InputBorder.none,
+                          contentPadding: const EdgeInsets.symmetric(
+                            vertical: 15,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+
+                Positioned(
+                  bottom: 120,
+                  left: 16,
+                  child: FloatingActionButton.extended(
+                    heroTag: "add_pin_btn",
+                    backgroundColor: const Color(0xFFFF5A5F),
+                    onPressed: _showAddPinForm,
+                    icon: const Icon(
+                      Icons.add_location_alt_rounded,
+                      color: Colors.white,
+                      size: 20,
+                    ),
+                    label: Text(
+                      "Add Pin",
+                      style: GoogleFonts.inter(
+                        color: Colors.white,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
                 ),
 
-                Expanded(
-                  flex: 55,
-                  child: _nearbyDataList.isEmpty
-                      ? Center(
-                          child: Text(
-                            "No users found for '$_selectedFilter'. 🏜️",
-                            style: const TextStyle(color: Colors.grey),
+                Positioned(
+                  bottom: 120,
+                  right: 16,
+                  child: FloatingActionButton(
+                    heroTag: "my_loc_btn",
+                    mini: true,
+                    backgroundColor: cardColor,
+                    onPressed: () {
+                      _mapController?.animateCamera(
+                        CameraUpdate.newLatLngZoom(
+                          LatLng(
+                            _currentPosition!.latitude,
+                            _currentPosition!.longitude,
                           ),
-                        )
-                      : ListView.builder(
-                          itemCount: _nearbyDataList.length,
-                          padding: const EdgeInsets.symmetric(vertical: 8),
-                          itemBuilder: (context, index) {
-                            var data = _nearbyDataList[index];
-                            String uid = data['uid'];
-                            String name = data['username'] ?? "User";
-                            String pic =
-                                data['profilePic'] ??
-                                ""; // 🌟 THE FIX: Here is the 'pic' variable
-                            String type = data['accountType'] ?? "user";
-                            String distance = data['distance'] ?? "0";
-                            String village = data['thanda'] ?? "";
-                            String surname = data['gothra'] ?? "";
+                          14.0,
+                        ),
+                      );
+                    },
+                    child: const Icon(
+                      CupertinoIcons.location_fill,
+                      color: Colors.blueAccent,
+                      size: 20,
+                    ),
+                  ),
+                ),
 
-                            return Card(
-                              margin: const EdgeInsets.symmetric(
-                                horizontal: 12,
-                                vertical: 5,
+                DraggableScrollableSheet(
+                  initialChildSize: 0.14,
+                  minChildSize: 0.12,
+                  maxChildSize: 0.75,
+                  snap: true,
+                  builder: (BuildContext context, ScrollController scrollController) {
+                    return Container(
+                      decoration: BoxDecoration(
+                        color: cardColor,
+                        borderRadius: const BorderRadius.vertical(
+                          top: Radius.circular(24),
+                        ),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.15),
+                            blurRadius: 15,
+                            offset: const Offset(0, -2),
+                          ),
+                        ],
+                      ),
+                      child: ListView.builder(
+                        controller: scrollController,
+                        physics: const ClampingScrollPhysics(),
+                        padding: EdgeInsets.zero,
+                        itemCount: _nearbyDataList.isEmpty
+                            ? 2
+                            : _nearbyDataList.length + 1,
+                        itemBuilder: (context, index) {
+                          if (index == 0) {
+                            return Column(
+                              children: [
+                                const SizedBox(height: 12),
+                                Container(
+                                  width: 45,
+                                  height: 5,
+                                  decoration: BoxDecoration(
+                                    color: Colors.grey.shade400,
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                ),
+                                const SizedBox(height: 10),
+                                Text(
+                                  "Connections Within 100 KM (${_nearbyDataList.length})",
+                                  style: GoogleFonts.inter(
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 14,
+                                    color: textColor,
+                                  ),
+                                ),
+                                const SizedBox(height: 12),
+                              ],
+                            );
+                          }
+
+                          if (_nearbyDataList.isEmpty) {
+                            return Center(
+                              child: Padding(
+                                padding: const EdgeInsets.only(top: 20),
+                                child: Text(
+                                  "No connections found within 100 KM. 🏜️",
+                                  style: GoogleFonts.inter(color: Colors.grey),
+                                ),
                               ),
-                              color: isDark
-                                  ? Colors.grey[900]
-                                  : Colors.grey[100],
-                              child: ListTile(
+                            );
+                          }
+
+                          var data = _nearbyDataList[index - 1];
+                          String uid = data['uid'];
+                          String name = data['username'] ?? "User";
+                          bool isVerified =
+                              data['isVerified'] == true; // 🌟 బ్లూ టిక్ చెక్
+                          String pic = data['profilePic'] ?? "";
+                          String type = data['accountType'] ?? "user";
+                          String distance = data['distance'] ?? "0";
+                          String village = data['thanda'] ?? "";
+                          String surname = data['gothra'] ?? "";
+
+                          double lat = data['latitude'];
+                          double lng = data['longitude'];
+
+                          bool isFriend = _myFollowingList.contains(uid);
+
+                          return Column(
+                            children: [
+                              ListTile(
+                                contentPadding: const EdgeInsets.symmetric(
+                                  horizontal: 16,
+                                  vertical: 4,
+                                ),
                                 leading: GestureDetector(
                                   onTap: () {
-                                    _showPinDetailsPopup(data);
+                                    _mapController?.animateCamera(
+                                      CameraUpdate.newLatLngZoom(
+                                        LatLng(lat, lng),
+                                        16,
+                                      ),
+                                    );
                                   },
                                   child: CircleAvatar(
+                                    radius: 26,
                                     backgroundColor: type == 'shop'
-                                        ? Colors.blue
+                                        ? Colors.blueAccent.withValues(
+                                            alpha: 0.2,
+                                          )
                                         : (type == 'event'
-                                              ? Colors.green
-                                              : Colors.grey),
-                                    // 🌟 THE FIX: Used CachedNetworkImageProvider with correct variable 'pic'
+                                              ? Colors.green.withValues(
+                                                  alpha: 0.2,
+                                                )
+                                              : Colors.grey.shade200),
                                     backgroundImage:
                                         (type == 'user' && pic.isNotEmpty)
                                         ? CachedNetworkImageProvider(pic)
                                         : null,
-                                    child: type == 'shop'
-                                        ? const Icon(
-                                            Icons.storefront,
-                                            color: Colors.white,
+                                    child: type != 'user'
+                                        ? Icon(
+                                            type == 'shop'
+                                                ? Icons.storefront_rounded
+                                                : CupertinoIcons.flag,
+                                            color: type == 'shop'
+                                                ? Colors.blueAccent
+                                                : Colors.green,
+                                            size: 24,
                                           )
-                                        : (type == 'event'
-                                              ? const Icon(
-                                                  Icons.event,
-                                                  color: Colors.white,
-                                                )
-                                              : null),
+                                        : null,
                                   ),
                                 ),
-                                title: Text(
-                                  type == "user" ? "$surname $name" : name,
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.bold,
-                                  ),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                                subtitle: Text(
-                                  "${type.toUpperCase()} • $distance km away\n📍 $village",
-                                  style: const TextStyle(
-                                    fontSize: 12,
-                                    color: Colors.grey,
-                                  ),
-                                  maxLines: 2,
-                                ),
-                                trailing: Row(
-                                  mainAxisSize: MainAxisSize.min,
+                                title: Row(
+                                  mainAxisAlignment:
+                                      MainAxisAlignment.spaceBetween,
                                   children: [
-                                    IconButton(
-                                      icon: const Icon(
-                                        Icons.directions,
-                                        color: Colors.orange,
-                                      ),
-                                      onPressed: () {
-                                        double lat = data['latitude'];
-                                        double lng = data['longitude'];
-                                        _mapController?.animateCamera(
-                                          CameraUpdate.newLatLngZoom(
-                                            LatLng(lat, lng),
-                                            15,
-                                          ),
-                                        );
-                                      },
-                                    ),
-                                    if (type == "user")
-                                      ElevatedButton(
-                                        style: ElevatedButton.styleFrom(
-                                          backgroundColor: Colors.blueAccent,
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 10,
-                                          ),
-                                        ),
-                                        onPressed: () {
-                                          Navigator.push(
-                                            context,
-                                            MaterialPageRoute(
-                                              builder: (_) => ChatRoomScreen(
-                                                receiverUid: uid,
-                                                receiverUsername: name,
+                                    Expanded(
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Flexible(
+                                            child: Text(
+                                              type == "user"
+                                                  ? "$surname $name"
+                                                  : name,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: GoogleFonts.inter(
+                                                fontWeight: FontWeight.w600,
+                                                fontSize: 14.5,
+                                                color: textColor,
                                               ),
                                             ),
-                                          );
-                                        },
-                                        child: const Text(
-                                          "Chat",
-                                          style: TextStyle(
-                                            color: Colors.white,
-                                            fontSize: 12,
+                                          ),
+                                          if (type == "user" && isVerified) ...[
+                                            const SizedBox(width: 4),
+                                            const Icon(
+                                              Icons.verified,
+                                              color: Colors.blueAccent,
+                                              size: 15,
+                                            ),
+                                          ],
+                                        ],
+                                      ),
+                                    ),
+                                    GestureDetector(
+                                      onTap: () =>
+                                          _openGoogleMapsDirections(lat, lng),
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 8,
+                                          vertical: 4,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: Colors.blueAccent.withValues(
+                                            alpha: 0.1,
+                                          ),
+                                          borderRadius: BorderRadius.circular(
+                                            10,
                                           ),
                                         ),
+                                        child: Row(
+                                          children: [
+                                            const Icon(
+                                              CupertinoIcons.location_solid,
+                                              color: Colors.blueAccent,
+                                              size: 14,
+                                            ),
+                                            const SizedBox(width: 4),
+                                            Text(
+                                              "$distance km",
+                                              style: GoogleFonts.inter(
+                                                color: Colors.blueAccent,
+                                                fontWeight: FontWeight.bold,
+                                                fontSize: 12,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
                                       ),
+                                    ),
                                   ],
                                 ),
-                                onTap: () {
-                                  _showPinDetailsPopup(data);
-                                },
+                                subtitle: Padding(
+                                  padding: const EdgeInsets.only(top: 4),
+                                  child: Text(
+                                    "📍 $village",
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: GoogleFonts.inter(
+                                      fontSize: 12,
+                                      color: Colors.grey.shade500,
+                                    ),
+                                  ),
+                                ),
+                                onTap: () => _showPinDetailsPopup(data),
                               ),
-                            );
-                          },
-                        ),
+
+                              if (type == "user")
+                                Padding(
+                                  padding: const EdgeInsets.only(
+                                    left: 80,
+                                    right: 16,
+                                    bottom: 10,
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      if (isFriend) ...[
+                                        Expanded(
+                                          child: ElevatedButton.icon(
+                                            style: ElevatedButton.styleFrom(
+                                              backgroundColor:
+                                                  Colors.blueAccent,
+                                              elevation: 0,
+                                              padding: EdgeInsets.zero,
+                                              shape: RoundedRectangleBorder(
+                                                borderRadius:
+                                                    BorderRadius.circular(8),
+                                              ),
+                                            ),
+                                            icon: const Icon(
+                                              CupertinoIcons.chat_bubble_text,
+                                              color: Colors.white,
+                                              size: 16,
+                                            ),
+                                            label: const Text(
+                                              "Chat",
+                                              style: TextStyle(
+                                                color: Colors.white,
+                                                fontSize: 12,
+                                              ),
+                                            ),
+                                            onPressed: () {
+                                              Navigator.push(
+                                                context,
+                                                MaterialPageRoute(
+                                                  builder: (_) =>
+                                                      ChatRoomScreen(
+                                                        receiverUid: uid,
+                                                        receiverUsername: name,
+                                                      ),
+                                                ),
+                                              );
+                                            },
+                                          ),
+                                        ),
+                                        const SizedBox(width: 10),
+                                        Expanded(
+                                          child: ElevatedButton.icon(
+                                            style: ElevatedButton.styleFrom(
+                                              backgroundColor: Colors.green,
+                                              elevation: 0,
+                                              padding: EdgeInsets.zero,
+                                              shape: RoundedRectangleBorder(
+                                                borderRadius:
+                                                    BorderRadius.circular(8),
+                                              ),
+                                            ),
+                                            icon: const Icon(
+                                              CupertinoIcons.phone_fill,
+                                              color: Colors.white,
+                                              size: 16,
+                                            ),
+                                            label: const Text(
+                                              "Call",
+                                              style: TextStyle(
+                                                color: Colors.white,
+                                                fontSize: 12,
+                                              ),
+                                            ),
+                                            onPressed: () {
+                                              ScaffoldMessenger.of(
+                                                context,
+                                              ).showSnackBar(
+                                                const SnackBar(
+                                                  content: Text(
+                                                    "Calling feature coming soon! 📞",
+                                                  ),
+                                                ),
+                                              );
+                                            },
+                                          ),
+                                        ),
+                                      ] else ...[
+                                        Expanded(
+                                          child: ElevatedButton.icon(
+                                            style: ElevatedButton.styleFrom(
+                                              backgroundColor:
+                                                  Colors.blueAccent,
+                                              elevation: 0,
+                                              padding: EdgeInsets.zero,
+                                              shape: RoundedRectangleBorder(
+                                                borderRadius:
+                                                    BorderRadius.circular(8),
+                                              ),
+                                            ),
+                                            icon: const Icon(
+                                              CupertinoIcons.person_add_solid,
+                                              color: Colors.white,
+                                              size: 16,
+                                            ),
+                                            label: const Text(
+                                              "Follow",
+                                              style: TextStyle(
+                                                color: Colors.white,
+                                                fontSize: 12,
+                                              ),
+                                            ),
+                                            onPressed: () => _followUser(uid),
+                                          ),
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                ),
+
+                              Divider(
+                                height: 1,
+                                color: Colors.grey.withValues(alpha: 0.1),
+                                indent: 70,
+                              ),
+                            ],
+                          );
+                        },
+                      ),
+                    );
+                  },
                 ),
               ],
             ),
     );
   }
 
-  // 📝 7. డ్రాయర్ మెనూ (Filters)
   Widget _buildFilterDrawer(bool isDark) {
     return Drawer(
-      backgroundColor: isDark ? Colors.grey[900] : Colors.white,
+      backgroundColor: isDark ? const Color(0xFF1C1C1E) : Colors.white,
       child: ListView(
         padding: EdgeInsets.zero,
         children: [
-          const DrawerHeader(
-            decoration: BoxDecoration(color: Colors.blueAccent),
+          DrawerHeader(
+            decoration: const BoxDecoration(color: Colors.blueAccent),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                Icon(Icons.radar_rounded, size: 40, color: Colors.white),
-                SizedBox(height: 10),
+                const Icon(Icons.radar_rounded, size: 40, color: Colors.white),
+                const SizedBox(height: 10),
                 Text(
                   "Radar Filters",
-                  style: TextStyle(
+                  style: GoogleFonts.inter(
                     color: Colors.white,
                     fontSize: 20,
                     fontWeight: FontWeight.bold,
@@ -1135,29 +1533,34 @@ class _BanjaraRadarScreenState extends State<BanjaraRadarScreen> {
               ],
             ),
           ),
-          _buildDrawerTile("All Users", Icons.people, "All Users", isDark),
+          _buildDrawerTile(
+            "All Users",
+            CupertinoIcons.person_3,
+            "All Users",
+            isDark,
+          ),
           _buildDrawerTile(
             "Search by Surname",
-            Icons.badge,
+            CupertinoIcons.tag,
             "Search by Surname",
             isDark,
           ),
           _buildDrawerTile(
             "Search by Village",
-            Icons.gite_rounded,
+            CupertinoIcons.house,
             "Search by Village",
             isDark,
           ),
           const Divider(),
           _buildDrawerTile(
             "Nearby Events 🎪",
-            Icons.event,
+            CupertinoIcons.flag,
             "Nearby Events 🎪",
             isDark,
           ),
           _buildDrawerTile(
             "Local Shops 🛍️",
-            Icons.storefront,
+            Icons.storefront_rounded,
             "Local Shops 🛍️",
             isDark,
           ),
@@ -1176,7 +1579,11 @@ class _BanjaraRadarScreenState extends State<BanjaraRadarScreen> {
       leading: Icon(icon, color: isDark ? Colors.white70 : Colors.black87),
       title: Text(
         title,
-        style: TextStyle(color: isDark ? Colors.white : Colors.black87),
+        style: GoogleFonts.inter(
+          color: isDark ? Colors.white : Colors.black87,
+          fontSize: 14.5,
+          fontWeight: FontWeight.w500,
+        ),
       ),
       trailing: _selectedFilter == filterType
           ? const Icon(Icons.check_circle, color: Colors.blueAccent)

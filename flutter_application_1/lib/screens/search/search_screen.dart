@@ -1,14 +1,18 @@
 // lib/screens/search/search_screen.dart
 
+import 'dart:ui';
 import 'package:flutter/material.dart';
+import 'package:flutter/cupertino.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:video_player/video_player.dart';
-import 'package:cached_network_image/cached_network_image.dart'; // 🌟 THE FIX
+import 'package:cached_network_image/cached_network_image.dart';
+import 'package:google_fonts/google_fonts.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+
 import '../profile/profile_screen.dart';
 import 'explore_feed_screen.dart';
 
-// 🌟 గ్లోబల్ క్యాష్ మెమరీ సెటప్
 class TrendingCache {
   static List<Map<String, dynamic>> cachedTrendingContent = [];
   static DateTime? lastFetchTime;
@@ -29,9 +33,11 @@ class _SearchScreenState extends State<SearchScreen> {
   List<Map<String, dynamic>> _trendingContent = [];
   bool _isInitialLoading = true;
   bool _isLoadingMore = false;
-  final int _initialLimit = 200;
-  final int _moreLimit = 20;
+
+  final int _initialLimit = 100;
+  final int _moreLimit = 30;
   final ScrollController _scrollController = ScrollController();
+  final String _currentUid = FirebaseAuth.instance.currentUser!.uid;
 
   @override
   void initState() {
@@ -72,44 +78,56 @@ class _SearchScreenState extends State<SearchScreen> {
     _fetchInitialData();
   }
 
-  int _getViewsCount(Map<String, dynamic> data) {
-    int count = 0;
+  double _calculateTrendingScore(Map<String, dynamic> data) {
+    int likes = (data['likes'] as List?)?.length ?? 0;
+    int views = 0;
     if (data['seenBy'] is List)
-      count = (data['seenBy'] as List).length;
-    else if (data['viewedBy'] is List)
-      count = (data['viewedBy'] as List).length;
+      views = (data['seenBy'] as List).length;
     else if (data['viewers'] is List)
-      count = (data['viewers'] as List).length;
-    if (count == 0) {
-      if (data['views'] != null)
-        count = int.tryParse(data['views'].toString()) ?? 0;
-      else if (data['viewCount'] != null)
-        count = int.tryParse(data['viewCount'].toString()) ?? 0;
+      views = (data['viewers'] as List).length;
+    else if (data['views'] != null)
+      views = int.tryParse(data['views'].toString()) ?? 0;
+
+    double score = (likes * 3.0) + (views * 1.0);
+
+    var timestamp = data['timestamp'] ?? data['datePublished'];
+    if (timestamp != null) {
+      DateTime postTime = (timestamp as Timestamp).toDate();
+      Duration diff = DateTime.now().difference(postTime);
+      if (diff.inHours < 24)
+        score += 100.0;
+      else if (diff.inDays < 3)
+        score += 50.0;
+      else if (diff.inDays < 7)
+        score += 20.0;
     }
-    return count;
+
+    List viewers = data['viewers'] ?? data['seenBy'] ?? [];
+    if (viewers.contains(_currentUid)) {
+      score -= 500.0;
+    }
+
+    bool isBoosted = data['isProfileBoosted'] == true;
+    String vipPlan = (data['vipPlan'] ?? 'none').toString().toLowerCase();
+
+    if (isBoosted) score += 1000.0;
+    if (vipPlan == 'platinum')
+      score += 200.0;
+    else if (vipPlan == 'gold')
+      score += 100.0;
+    else if (vipPlan == 'silver')
+      score += 50.0;
+    else if (vipPlan == 'bronze')
+      score += 20.0;
+
+    return score;
   }
 
   void _sortContent(List<Map<String, dynamic>> content) {
     content.sort((a, b) {
-      int aLikes = (a['likes'] as List?)?.length ?? 0;
-      int aScore = aLikes + _getViewsCount(a);
-      int bLikes = (b['likes'] as List?)?.length ?? 0;
-      int bScore = bLikes + _getViewsCount(b);
-      if (aScore == bScore) {
-        var aTime = a['timestamp'] ?? a['datePublished'];
-        var bTime = b['timestamp'] ?? b['datePublished'];
-        if (aTime == null || bTime == null) return 0;
-        DateTime dtA = (aTime is Timestamp)
-            ? aTime.toDate()
-            : (DateTime.tryParse(aTime.toString()) ??
-                  DateTime.fromMillisecondsSinceEpoch(0));
-        DateTime dtB = (bTime is Timestamp)
-            ? bTime.toDate()
-            : (DateTime.tryParse(bTime.toString()) ??
-                  DateTime.fromMillisecondsSinceEpoch(0));
-        return dtB.compareTo(dtA);
-      }
-      return bScore.compareTo(aScore);
+      double scoreA = _calculateTrendingScore(a);
+      double scoreB = _calculateTrendingScore(b);
+      return scoreB.compareTo(scoreA);
     });
   }
 
@@ -155,15 +173,17 @@ class _SearchScreenState extends State<SearchScreen> {
         data['collectionType'] = 'reel';
         allContent.add(data);
       }
+
       _sortContent(allContent);
       TrendingCache.cachedTrendingContent = allContent;
       TrendingCache.lastFetchTime = DateTime.now();
 
-      if (mounted)
+      if (mounted) {
         setState(() {
           _trendingContent = List.from(TrendingCache.cachedTrendingContent);
           _isInitialLoading = false;
         });
+      }
     } catch (e) {
       if (mounted) setState(() => _isInitialLoading = false);
     }
@@ -218,6 +238,7 @@ class _SearchScreenState extends State<SearchScreen> {
         newContent.add(data);
       }
       _sortContent(newContent);
+
       for (var item in newContent) {
         if (!TrendingCache.cachedTrendingContent.any(
           (existing) => existing['id'] == item['id'],
@@ -242,23 +263,25 @@ class _SearchScreenState extends State<SearchScreen> {
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final textColor = isDark ? Colors.white : Colors.black;
+    final bgColor = isDark ? Colors.black : Colors.white;
+    final cardColor = isDark ? const Color(0xFF1C1C1E) : Colors.grey.shade200;
 
     return Scaffold(
-      backgroundColor: isDark ? Colors.black : Colors.white,
+      backgroundColor: bgColor,
       appBar: AppBar(
-        backgroundColor: isDark ? Colors.black : Colors.white,
+        backgroundColor: bgColor,
         elevation: 0,
         iconTheme: IconThemeData(color: textColor),
         titleSpacing: 0,
         title: Container(
-          height: 45,
-          margin: const EdgeInsets.only(right: 15),
+          height: 38,
+          margin: const EdgeInsets.only(right: 16),
           decoration: BoxDecoration(
-            color: isDark ? Colors.grey[900] : Colors.grey[200],
-            borderRadius: BorderRadius.circular(30),
+            color: cardColor,
+            borderRadius: BorderRadius.circular(10),
           ),
           child: TextField(
-            style: TextStyle(color: textColor),
+            style: GoogleFonts.inter(color: textColor, fontSize: 15),
             onChanged: (value) {
               setState(() {
                 _searchQuery = value.toLowerCase();
@@ -266,17 +289,18 @@ class _SearchScreenState extends State<SearchScreen> {
               });
             },
             decoration: InputDecoration(
-              hintText: "Search users...",
-              hintStyle: const TextStyle(color: Colors.grey),
-              border: InputBorder.none,
-              contentPadding: const EdgeInsets.only(left: 20, top: 12),
-              suffixIcon: Padding(
-                padding: const EdgeInsets.only(right: 5),
-                child: IconButton(
-                  icon: const Icon(Icons.search, color: Colors.blueAccent),
-                  onPressed: () {},
-                ),
+              hintText: "Search",
+              hintStyle: GoogleFonts.inter(
+                color: Colors.grey.shade500,
+                fontSize: 15,
               ),
+              border: InputBorder.none,
+              prefixIcon: Icon(
+                CupertinoIcons.search,
+                color: Colors.grey.shade500,
+                size: 20,
+              ),
+              contentPadding: const EdgeInsets.symmetric(vertical: 10),
             ),
           ),
         ),
@@ -292,37 +316,62 @@ class _SearchScreenState extends State<SearchScreen> {
       stream: FirebaseFirestore.instance.collection('users').snapshots(),
       builder: (context, snapshot) {
         if (!snapshot.hasData)
-          return const Center(child: CircularProgressIndicator());
+          return const Center(child: CupertinoActivityIndicator());
         var filteredUsers = snapshot.data!.docs.where((doc) {
           var data = doc.data() as Map<String, dynamic>;
           String name = (data['username'] ?? "").toLowerCase();
           return name.contains(_searchQuery);
         }).toList();
         if (filteredUsers.isEmpty)
-          return const Center(
-            child: Text("No users found", style: TextStyle(color: Colors.grey)),
+          return Center(
+            child: Text(
+              "No users found",
+              style: GoogleFonts.inter(color: Colors.grey),
+            ),
           );
         return ListView.builder(
           itemCount: filteredUsers.length,
           itemBuilder: (context, index) {
             var user = filteredUsers[index].data() as Map<String, dynamic>;
+            String username = user['username'] ?? "User";
+            bool isVerified = user['isVerified'] == true; // 🌟 బ్లూ టిక్ చెక్
+
             return ListTile(
               leading: CircleAvatar(
+                radius: 24,
+                backgroundColor: Colors.grey.shade200,
                 backgroundImage: CachedNetworkImageProvider(
                   user['profilePic'] ??
                       'https://cdn.pixabay.com/photo/2015/10/05/22/37/blank-profile-picture-973460_1280.png',
-                ), // 🌟 THE FIX
-              ),
-              title: Text(
-                user['username'] ?? "User",
-                style: TextStyle(
-                  color: isDark ? Colors.white : Colors.black,
-                  fontWeight: FontWeight.bold,
                 ),
+              ),
+              title: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Flexible(
+                    child: Text(
+                      username,
+                      style: GoogleFonts.inter(
+                        color: isDark ? Colors.white : Colors.black,
+                        fontWeight: FontWeight.w600,
+                        fontSize: 15,
+                      ),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  if (isVerified) ...[
+                    const SizedBox(width: 4),
+                    const Icon(
+                      Icons.verified,
+                      color: Colors.blueAccent,
+                      size: 15,
+                    ),
+                  ],
+                ],
               ),
               subtitle: Text(
                 user['gothra'] ?? "",
-                style: const TextStyle(color: Colors.grey),
+                style: GoogleFonts.inter(color: Colors.grey, fontSize: 13),
               ),
               onTap: () => Navigator.push(
                 context,
@@ -342,69 +391,33 @@ class _SearchScreenState extends State<SearchScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Padding(
-          padding: const EdgeInsets.only(
-            left: 15,
-            top: 10,
-            bottom: 10,
-            right: 15,
-          ),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Row(
-                children: [
-                  const Icon(
-                    Icons.local_fire_department,
-                    color: Colors.orangeAccent,
-                    size: 24,
-                  ),
-                  const SizedBox(width: 8),
-                  Text(
-                    "#Top Trending",
-                    style: TextStyle(
-                      color: isDark ? Colors.white : Colors.black,
-                      fontSize: 16,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                ],
-              ),
-              GestureDetector(
-                onTap: () => _checkAndFetchData(forceRefresh: true),
-                child: const Icon(
-                  Icons.refresh_rounded,
-                  color: Colors.blueAccent,
-                  size: 22,
-                ),
-              ),
-            ],
-          ),
-        ),
         Expanded(
           child: _isInitialLoading
               ? const Center(
-                  child: CircularProgressIndicator(color: Colors.blueAccent),
+                  child: CupertinoActivityIndicator(color: Colors.blueAccent),
                 )
               : _trendingContent.isEmpty
-              ? const Center(
+              ? Center(
                   child: Text(
                     "No trending content yet.",
-                    style: TextStyle(color: Colors.grey),
+                    style: GoogleFonts.inter(color: Colors.grey),
                   ),
                 )
               : RefreshIndicator(
                   onRefresh: () async => _checkAndFetchData(forceRefresh: true),
                   color: Colors.blueAccent,
+                  backgroundColor: isDark
+                      ? const Color(0xFF1C1C1E)
+                      : Colors.white,
                   child: GridView.builder(
                     controller: _scrollController,
                     physics: const AlwaysScrollableScrollPhysics(),
-                    padding: const EdgeInsets.all(6),
+                    padding: const EdgeInsets.only(top: 2),
                     gridDelegate:
                         const SliverGridDelegateWithFixedCrossAxisCount(
                           crossAxisCount: 3,
-                          crossAxisSpacing: 6,
-                          mainAxisSpacing: 6,
+                          crossAxisSpacing: 1.5,
+                          mainAxisSpacing: 1.5,
                           childAspectRatio: 1,
                         ),
                     itemCount: _trendingContent.length,
@@ -434,7 +447,7 @@ class _SearchScreenState extends State<SearchScreen> {
 
                       int totalScore =
                           ((data['likes'] as List?)?.length ?? 0) +
-                          _getViewsCount(data);
+                          ((data['viewers'] as List?)?.length ?? 0);
                       String thumbUrl =
                           data['thumbnailUrl'] ?? data['coverUrl'] ?? '';
 
@@ -446,101 +459,107 @@ class _SearchScreenState extends State<SearchScreen> {
                               builder: (_) => ExploreFeedScreen(
                                 allDocs: _trendingContent,
                                 initialIndex: index,
-                                onLoadMore: () async {
-                                  return await _fetchMoreData();
-                                },
+                                onLoadMore: () async => await _fetchMoreData(),
                               ),
                             ),
                           );
                         },
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(8),
-                          child: Stack(
-                            fit: StackFit.expand,
-                            children: [
-                              Container(
-                                color: isDark
-                                    ? Colors.grey[900]
-                                    : Colors.grey[300],
-                                child: isVideo
-                                    ? GridVideoItem(
-                                        videoUrl: postUrl,
-                                        thumbnailUrl: thumbUrl,
-                                      )
-                                    : isAudio
-                                    ? GridAudioItem(
-                                        audioUrl: postUrl,
-                                        profilePic: profilePic,
-                                      )
-                                    : (postUrl.isNotEmpty)
-                                    ? CachedNetworkImage(
-                                        // 🌟 THE FIX: CachedNetworkImage
-                                        imageUrl: postUrl,
-                                        fit: BoxFit.cover,
-                                        errorWidget: (context, url, error) =>
-                                            const Icon(
-                                              Icons.broken_image,
-                                              color: Colors.grey,
-                                            ),
-                                        placeholder: (context, url) =>
-                                            const Center(
-                                              child:
-                                                  CircularProgressIndicator(),
-                                            ),
-                                      )
-                                    : const Icon(
-                                        Icons.image,
-                                        color: Colors.grey,
+                        child: Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            Container(
+                              color: isDark
+                                  ? Colors.grey[900]
+                                  : Colors.grey[300],
+                              child: isVideo
+                                  ? GridVideoItem(
+                                      videoUrl: postUrl,
+                                      thumbnailUrl: thumbUrl,
+                                    )
+                                  : isAudio
+                                  ? GridAudioItem(
+                                      audioUrl: postUrl,
+                                      profilePic: profilePic,
+                                    )
+                                  : (postUrl.isNotEmpty)
+                                  ? CachedNetworkImage(
+                                      imageUrl: postUrl,
+                                      fit: BoxFit.cover,
+                                      errorWidget: (context, url, error) =>
+                                          const Icon(
+                                            CupertinoIcons
+                                                .exclamationmark_triangle,
+                                            color: Colors.grey,
+                                          ),
+                                      placeholder: (context, url) => Container(
+                                        color: isDark
+                                            ? Colors.grey.shade900
+                                            : Colors.grey.shade200,
                                       ),
-                              ),
-                              if (!isVideo &&
-                                  !isAudio &&
-                                  data['postUrls'] != null &&
-                                  (data['postUrls'] as List).length > 1)
-                                const Positioned(
-                                  top: 5,
-                                  right: 5,
-                                  child: Icon(
-                                    Icons.file_copy,
-                                    color: Colors.white,
-                                    size: 18,
-                                  ),
+                                    )
+                                  : const Icon(
+                                      CupertinoIcons.photo,
+                                      color: Colors.grey,
+                                    ),
+                            ),
+                            if (!isVideo &&
+                                !isAudio &&
+                                data['postUrls'] != null &&
+                                (data['postUrls'] as List).length > 1)
+                              const Positioned(
+                                top: 8,
+                                right: 8,
+                                child: Icon(
+                                  CupertinoIcons.square_on_square,
+                                  color: Colors.white,
+                                  size: 16,
                                 ),
-                              Positioned(
-                                bottom: 5,
-                                left: 5,
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 5,
-                                    vertical: 2,
+                              ),
+
+                            Positioned(
+                              bottom: 8,
+                              left: 8,
+                              child: ClipRRect(
+                                borderRadius: BorderRadius.circular(12),
+                                child: BackdropFilter(
+                                  filter: ImageFilter.blur(
+                                    sigmaX: 5,
+                                    sigmaY: 5,
                                   ),
-                                  decoration: BoxDecoration(
-                                    color: Colors.black.withValues(alpha: 0.6),
-                                    borderRadius: BorderRadius.circular(10),
-                                  ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      const Icon(
-                                        Icons.local_fire_department_rounded,
-                                        color: Colors.orangeAccent,
-                                        size: 14,
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 6,
+                                      vertical: 3,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: Colors.black.withValues(
+                                        alpha: 0.3,
                                       ),
-                                      const SizedBox(width: 4),
-                                      Text(
-                                        "$totalScore",
-                                        style: const TextStyle(
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        const Icon(
+                                          CupertinoIcons.play_arrow_solid,
                                           color: Colors.white,
-                                          fontSize: 11,
-                                          fontWeight: FontWeight.bold,
+                                          size: 12,
                                         ),
-                                      ),
-                                    ],
+                                        const SizedBox(width: 4),
+                                        Text(
+                                          "$totalScore",
+                                          style: GoogleFonts.inter(
+                                            color: Colors.white,
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
                                   ),
                                 ),
                               ),
-                            ],
-                          ),
+                            ),
+                          ],
                         ),
                       );
                     },
@@ -550,12 +569,7 @@ class _SearchScreenState extends State<SearchScreen> {
         if (_isLoadingMore)
           const Padding(
             padding: EdgeInsets.symmetric(vertical: 10),
-            child: Center(
-              child: CircularProgressIndicator(
-                color: Colors.blueAccent,
-                strokeWidth: 3,
-              ),
-            ),
+            child: Center(child: CupertinoActivityIndicator()),
           ),
       ],
     );
@@ -606,10 +620,7 @@ class _GridVideoItemState extends State<GridVideoItem> {
       fit: StackFit.expand,
       children: [
         if (widget.thumbnailUrl.isNotEmpty)
-          CachedNetworkImage(
-            imageUrl: widget.thumbnailUrl,
-            fit: BoxFit.cover,
-          ), // 🌟 THE FIX
+          CachedNetworkImage(imageUrl: widget.thumbnailUrl, fit: BoxFit.cover),
         if (_controller != null && _controller!.value.isInitialized)
           ClipRect(
             child: FittedBox(
@@ -624,11 +635,6 @@ class _GridVideoItemState extends State<GridVideoItem> {
           )
         else
           Container(color: Colors.black.withValues(alpha: 0.3)),
-        const Positioned(
-          top: 5,
-          right: 5,
-          child: Icon(Icons.play_circle_fill, color: Colors.white, size: 24),
-        ),
       ],
     );
   }
@@ -653,10 +659,7 @@ class _GridAudioItemState extends State<GridAudioItem> {
   void initState() {
     super.initState();
     _audioPlayer.onPlayerStateChanged.listen((state) {
-      if (mounted)
-        setState(() {
-          _isPlaying = state == PlayerState.playing;
-        });
+      if (mounted) setState(() => _isPlaying = state == PlayerState.playing);
     });
   }
 
@@ -671,10 +674,13 @@ class _GridAudioItemState extends State<GridAudioItem> {
     return Stack(
       alignment: Alignment.center,
       children: [
-        CircleAvatar(
-          radius: 35,
-          backgroundImage: CachedNetworkImageProvider(widget.profilePic),
-        ), // 🌟 THE FIX
+        CachedNetworkImage(
+          imageUrl: widget.profilePic,
+          fit: BoxFit.cover,
+          width: double.infinity,
+          height: double.infinity,
+        ),
+        Container(color: Colors.black.withValues(alpha: 0.5)),
         GestureDetector(
           onTap: () async {
             if (_isPlaying)
@@ -683,22 +689,17 @@ class _GridAudioItemState extends State<GridAudioItem> {
               await _audioPlayer.play(UrlSource(widget.audioUrl));
           },
           child: Container(
-            padding: const EdgeInsets.all(10),
+            padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
-              color: Colors.black.withValues(alpha: 0.6),
+              color: Colors.white.withValues(alpha: 0.2),
               shape: BoxShape.circle,
             ),
             child: Icon(
-              _isPlaying ? Icons.pause : Icons.play_arrow,
+              _isPlaying ? CupertinoIcons.pause_fill : CupertinoIcons.play_fill,
               color: Colors.white,
               size: 28,
             ),
           ),
-        ),
-        const Positioned(
-          top: 5,
-          right: 5,
-          child: Icon(Icons.music_note, color: Colors.white, size: 20),
         ),
       ],
     );

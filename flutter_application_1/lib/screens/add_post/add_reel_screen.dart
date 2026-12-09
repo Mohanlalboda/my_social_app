@@ -1,14 +1,17 @@
+// lib/screens/add_post/add_reel_screen.dart
+
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/cupertino.dart';
+import 'package:google_fonts/google_fonts.dart';
 import 'package:image_picker/image_picker.dart';
-// 🌟 కొత్త సింటాక్స్ కోసం ఈ రెండు ఇంపోర్ట్స్ కచ్చితంగా ఉండాలి
 import 'package:video_player/video_player.dart';
 import 'package:cached_video_player_plus/cached_video_player_plus.dart';
-import '../../services/firestore_methods.dart';
+
+import '../../services/global_upload_service.dart';
 
 class AddReelScreen extends StatefulWidget {
   const AddReelScreen({super.key});
-
   @override
   State<AddReelScreen> createState() => _AddReelScreenState();
 }
@@ -17,30 +20,58 @@ class _AddReelScreenState extends State<AddReelScreen> {
   File? _videoFile;
   CachedVideoPlayerPlus? _videoPlayer;
   final TextEditingController _captionController = TextEditingController();
-  bool _isLoading = false;
+  String _selectedPrivacy = 'everyone';
 
   Future<void> _selectVideo() async {
     final pickedFile = await ImagePicker().pickVideo(
       source: ImageSource.gallery,
     );
     if (pickedFile != null) {
-      File video = File(pickedFile.path);
+      File videoFile = File(pickedFile.path);
+      int videoDurationInSeconds = 0;
 
-      _videoPlayer?.dispose();
+      // 🌟 వీడియో ఫార్మాట్ ఫెయిల్ అయినా యాప్ ఆగిపోకుండా Try-Catch
+      try {
+        VideoPlayerController controller = VideoPlayerController.file(
+          videoFile,
+        );
+        await controller.initialize();
+        videoDurationInSeconds = controller.value.duration.inSeconds;
+        await controller.dispose();
+      } catch (e) {
+        debugPrint("Format not fully supported, but continuing...");
+        videoDurationInSeconds = 60; // డిఫాల్ట్ గా బైపాస్
+      }
 
-      _videoPlayer = CachedVideoPlayerPlus.file(video)
-        ..initialize().then((_) {
-          if (!mounted) return;
-          setState(() {
-            _videoFile = video;
-          });
-          _videoPlayer?.controller.play();
-          _videoPlayer?.controller.setLooping(true);
-        });
+      if (!mounted) return;
+
+      // 🌟 Maximum 5 mins (300s) Condition
+      if (videoDurationInSeconds > 300) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text("⚠️ Reel cannot be longer than 5 minutes."),
+            backgroundColor: Colors.red,
+          ),
+        );
+        return;
+      }
+
+      _initializeVideo(videoFile);
     }
   }
 
-  void _uploadReel() async {
+  void _initializeVideo(File video) {
+    _videoPlayer?.dispose();
+    _videoPlayer = CachedVideoPlayerPlus.file(video)
+      ..initialize().then((_) {
+        if (!mounted) return;
+        setState(() => _videoFile = video);
+        _videoPlayer?.controller.play();
+        _videoPlayer?.controller.setLooping(true);
+      });
+  }
+
+  void _uploadReel() {
     if (_videoFile == null || _captionController.text.trim().isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -50,35 +81,15 @@ class _AddReelScreenState extends State<AddReelScreen> {
       return;
     }
 
-    setState(() => _isLoading = true);
-
-    // 🌟 ఆప్టిమైజేషన్: FirestoreMethods లో ఉన్న కంప్రెషన్ లాజిక్ రన్ అవుతుంది.
-    // కాబట్టి మనం ఇక్కడ డైరెక్ట్ ఫైల్ పంపినా సరిపోతుంది.
-    String res = await FirestoreMethods().uploadReel(
-      _captionController.text.trim(),
-      _videoFile!,
+    // 🌟 గ్లోబల్ కి పంపుతున్నాం (అది కంప్రెస్ చేసుకుని అప్లోడ్ చేస్తుంది)
+    GlobalUploadService.startUpload(
+      type: "Reel",
+      caption: _captionController.text.trim(),
+      file: _videoFile!,
+      privacy: _selectedPrivacy,
     );
 
-    setState(() => _isLoading = false);
-
-    if (!mounted) return;
-
-    if (res == "success") {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text("Reel uploaded successfully! 🎉"),
-          backgroundColor: Colors.green,
-        ),
-      );
-      Navigator.pop(context);
-    } else {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text("Error: $res"),
-          backgroundColor: Colors.redAccent,
-        ),
-      );
-    }
+    Navigator.pop(context);
   }
 
   @override
@@ -91,22 +102,30 @@ class _AddReelScreenState extends State<AddReelScreen> {
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final textColor = isDark ? Colors.white : Colors.black;
 
     return Scaffold(
       backgroundColor: isDark ? Colors.black : Colors.white,
       appBar: AppBar(
         backgroundColor: isDark ? Colors.black : Colors.white,
-        title: const Text(
+        elevation: 0,
+        centerTitle: true,
+        iconTheme: IconThemeData(color: textColor),
+        title: Text(
           'Add Reel',
-          style: TextStyle(fontWeight: FontWeight.bold),
+          style: GoogleFonts.inter(
+            fontWeight: FontWeight.bold,
+            fontSize: 18,
+            color: textColor,
+          ),
         ),
         actions: [
           if (_videoFile != null)
             TextButton(
-              onPressed: _isLoading ? null : _uploadReel,
-              child: const Text(
+              onPressed: _uploadReel,
+              child: Text(
                 'Share',
-                style: TextStyle(
+                style: GoogleFonts.inter(
                   color: Colors.blueAccent,
                   fontWeight: FontWeight.bold,
                   fontSize: 16,
@@ -115,69 +134,116 @@ class _AddReelScreenState extends State<AddReelScreen> {
             ),
         ],
       ),
-      body: _isLoading
+      body: _videoFile == null
           ? Center(
               child: Column(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  const CircularProgressIndicator(color: Colors.blueAccent),
-                  const SizedBox(height: 15),
-                  Text(
-                    "Compressing & Uploading your Reel... 🍿",
-                    style: TextStyle(
-                      color: isDark ? Colors.grey : Colors.grey[700],
+                  Icon(
+                    CupertinoIcons.play_rectangle_fill,
+                    size: 70,
+                    color: Colors.grey.shade400,
+                  ),
+                  const SizedBox(height: 20),
+                  CupertinoButton(
+                    color: Colors.blueAccent,
+                    borderRadius: BorderRadius.circular(30),
+                    onPressed: _selectVideo,
+                    child: Text(
+                      "Select Video from Gallery",
+                      style: GoogleFonts.inter(fontWeight: FontWeight.bold),
                     ),
                   ),
                 ],
               ),
             )
-          : _videoFile == null
-          ? Center(
-              child: ElevatedButton.icon(
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: Colors.blueAccent,
-                ),
-                onPressed: _selectVideo,
-                icon: const Icon(Icons.video_library, color: Colors.white),
-                label: const Text(
-                  "Select Video from Gallery",
-                  style: TextStyle(color: Colors.white),
-                ),
-              ),
-            )
           : SingleChildScrollView(
+              physics: const BouncingScrollPhysics(),
               child: Padding(
                 padding: const EdgeInsets.all(16.0),
                 child: Column(
                   children: [
                     _videoPlayer != null && _videoPlayer!.isInitialized
                         ? ClipRRect(
-                            borderRadius: BorderRadius.circular(12),
-                            child: AspectRatio(
-                              aspectRatio:
-                                  _videoPlayer!.controller.value.aspectRatio,
-                              child: SizedBox(
-                                height: 300,
+                            borderRadius: BorderRadius.circular(16),
+                            child: SizedBox(
+                              height: MediaQuery.of(context).size.height * 0.45,
+                              child: AspectRatio(
+                                aspectRatio:
+                                    _videoPlayer!.controller.value.aspectRatio,
                                 child: VideoPlayer(_videoPlayer!.controller),
                               ),
                             ),
                           )
                         : const SizedBox(
                             height: 200,
-                            child: Center(child: CircularProgressIndicator()),
+                            child: Center(child: CupertinoActivityIndicator()),
                           ),
                     const SizedBox(height: 20),
-                    TextField(
-                      controller: _captionController,
-                      maxLines: 3,
-                      decoration: InputDecoration(
-                        hintText: "Write a catchy caption...",
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        filled: true,
-                        fillColor: isDark ? Colors.grey[900] : Colors.grey[100],
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 8,
                       ),
+                      decoration: BoxDecoration(
+                        color: isDark
+                            ? const Color(0xFF1C1C1E)
+                            : Colors.grey.shade100,
+                        borderRadius: BorderRadius.circular(16),
+                      ),
+                      child: TextField(
+                        controller: _captionController,
+                        maxLines: 3,
+                        style: GoogleFonts.inter(color: textColor),
+                        decoration: InputDecoration(
+                          hintText: "Write a catchy caption...",
+                          hintStyle: GoogleFonts.inter(color: Colors.grey),
+                          border: InputBorder.none,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 20),
+                    Row(
+                      children: [
+                        Icon(
+                          CupertinoIcons.lock_shield_fill,
+                          color: Colors.grey.shade500,
+                          size: 22,
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          "Who can see this?",
+                          style: GoogleFonts.inter(
+                            fontWeight: FontWeight.bold,
+                            color: textColor,
+                            fontSize: 15,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        ChoiceChip(
+                          label: const Text("🌍 Everyone"),
+                          selected: _selectedPrivacy == 'everyone',
+                          selectedColor: Colors.blueAccent.withValues(
+                            alpha: 0.2,
+                          ),
+                          onSelected: (val) =>
+                              setState(() => _selectedPrivacy = 'everyone'),
+                        ),
+                        const SizedBox(width: 12),
+                        ChoiceChip(
+                          label: const Text("👥 Friends Only"),
+                          selected: _selectedPrivacy == 'friends',
+                          selectedColor: Colors.blueAccent.withValues(
+                            alpha: 0.2,
+                          ),
+                          onSelected: (val) =>
+                              setState(() => _selectedPrivacy = 'friends'),
+                        ),
+                      ],
                     ),
                   ],
                 ),

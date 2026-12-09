@@ -1,9 +1,12 @@
 // lib/screens/home/widgets/suggested_friends_widget.dart
 
+import 'dart:math'; // 🌟 NEW: షఫిల్ చేయడానికి
 import 'package:flutter/material.dart';
+import 'package:flutter/cupertino.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
-import 'package:cached_network_image/cached_network_image.dart'; // 🌟 THE FIX
+import 'package:cached_network_image/cached_network_image.dart';
+import 'package:google_fonts/google_fonts.dart';
 import '../../profile/profile_screen.dart';
 
 class SuggestedFriendsWidget extends StatelessWidget {
@@ -13,11 +16,23 @@ class SuggestedFriendsWidget extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final String currentUid = FirebaseAuth.instance.currentUser!.uid;
+    final cardColor = isDark ? const Color(0xFF1C1C1E) : Colors.white;
+    final textColor = isDark ? Colors.white : Colors.black;
 
     return Container(
-      margin: const EdgeInsets.symmetric(vertical: 10),
-      padding: const EdgeInsets.symmetric(vertical: 10),
-      color: isDark ? Colors.grey[900] : Colors.white,
+      margin: const EdgeInsets.symmetric(vertical: 8),
+      padding: const EdgeInsets.symmetric(vertical: 12),
+      decoration: BoxDecoration(
+        color: isDark ? Colors.black : Colors.grey.shade50,
+        border: Border.symmetric(
+          horizontal: BorderSide(
+            color: isDark
+                ? Colors.white.withValues(alpha: 0.05)
+                : Colors.black.withValues(alpha: 0.05),
+            width: 0.5,
+          ),
+        ),
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -26,31 +41,37 @@ class SuggestedFriendsWidget extends StatelessWidget {
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                const Text(
+                Text(
                   "Suggested for you",
-                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                  style: GoogleFonts.inter(
+                    fontWeight: FontWeight.w600,
+                    fontSize: 14.5,
+                    color: textColor,
+                  ),
                 ),
-                TextButton(
-                  onPressed: () => Navigator.push(
+                GestureDetector(
+                  onTap: () => Navigator.push(
                     context,
                     MaterialPageRoute(
                       builder: (context) =>
                           AllSuggestedFriendsScreen(currentUid: currentUid),
                     ),
                   ),
-                  child: const Text(
+                  child: Text(
                     "See All",
-                    style: TextStyle(
+                    style: GoogleFonts.inter(
                       color: Colors.blueAccent,
-                      fontWeight: FontWeight.bold,
+                      fontWeight: FontWeight.w600,
+                      fontSize: 13.5,
                     ),
                   ),
                 ),
               ],
             ),
           ),
+          const SizedBox(height: 12),
           SizedBox(
-            height: 220,
+            height: 230,
             child: StreamBuilder<DocumentSnapshot>(
               stream: FirebaseFirestore.instance
                   .collection('users')
@@ -64,29 +85,50 @@ class SuggestedFriendsWidget extends StatelessWidget {
                 return StreamBuilder<QuerySnapshot>(
                   stream: FirebaseFirestore.instance
                       .collection('users')
-                      .limit(20)
+                      .limit(50) // 🌟 ఎక్కువ మందిని తెచ్చుకుని ఫిల్టర్ చేద్దాం
                       .snapshots(),
                   builder: (context, snapshot) {
                     if (!snapshot.hasData)
-                      return const Center(child: CircularProgressIndicator());
+                      return const Center(child: CupertinoActivityIndicator());
 
-                    var users = snapshot.data!.docs
+                    var usersList = snapshot.data!.docs
                         .where(
                           (doc) =>
                               doc.id != currentUid &&
                               !myFollowing.contains(doc.id),
                         )
                         .toList();
-                    if (users.isEmpty) return const SizedBox();
+
+                    if (usersList.isEmpty) return const SizedBox();
+
+                    // 🌟 THE FIX: Mutual Friends లాజిక్ & Sorting
+                    usersList.sort((a, b) {
+                      var aData = a.data() as Map<String, dynamic>;
+                      var bData = b.data() as Map<String, dynamic>;
+                      
+                      List aFollowers = aData['followers'] ?? [];
+                      List bFollowers = bData['followers'] ?? [];
+                      
+                      int aMutual = myFollowing.where((id) => aFollowers.contains(id)).length;
+                      int bMutual = myFollowing.where((id) => bFollowers.contains(id)).length;
+                      
+                      return bMutual.compareTo(aMutual); // Descending order
+                    });
+
+                    // 🌟 THE FIX: ఎక్కువ మ్యూచువల్ ఉన్న టాప్ 20 మందిని తీసుకుని, వాళ్ళని షఫిల్ చేసి 10 మందిని చూపిస్తాం
+                    var topUsers = usersList.take(20).toList();
+                    topUsers.shuffle(Random());
+                    var displayUsers = topUsers.take(10).toList();
 
                     return ListView.builder(
                       scrollDirection: Axis.horizontal,
-                      padding: const EdgeInsets.symmetric(horizontal: 10),
-                      itemCount: users.length,
+                      physics: const BouncingScrollPhysics(),
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      itemCount: displayUsers.length,
                       itemBuilder: (context, index) {
                         var userData =
-                            users[index].data() as Map<String, dynamic>;
-                        String targetUid = users[index].id;
+                            displayUsers[index].data() as Map<String, dynamic>;
+                        String targetUid = displayUsers[index].id;
                         List targetFollowers = userData['followers'] ?? [];
                         int mutualCount = myFollowing
                             .where((id) => targetFollowers.contains(id))
@@ -100,20 +142,22 @@ class SuggestedFriendsWidget extends StatelessWidget {
                             ),
                           ),
                           child: Container(
-                            width: 140,
-                            margin: const EdgeInsets.symmetric(horizontal: 5),
-                            padding: const EdgeInsets.all(10),
+                            width: 145,
+                            margin: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 4,
+                            ),
+                            padding: const EdgeInsets.all(12),
                             decoration: BoxDecoration(
-                              color: isDark ? Colors.grey[850] : Colors.white,
-                              borderRadius: BorderRadius.circular(15),
-                              border: Border.all(
-                                color: Colors.grey.withAlpha(50),
-                              ),
+                              color: cardColor,
+                              borderRadius: BorderRadius.circular(16),
                               boxShadow: [
                                 BoxShadow(
-                                  color: Colors.black.withAlpha(10),
-                                  blurRadius: 5,
-                                  spreadRadius: 2,
+                                  color: Colors.black.withValues(
+                                    alpha: isDark ? 0.3 : 0.06,
+                                  ),
+                                  blurRadius: 10,
+                                  offset: const Offset(0, 4),
                                 ),
                               ],
                             ),
@@ -121,31 +165,31 @@ class SuggestedFriendsWidget extends StatelessWidget {
                               mainAxisAlignment: MainAxisAlignment.center,
                               children: [
                                 CircleAvatar(
-                                  radius: 35,
-                                  // 🌟 THE FIX
+                                  radius: 40,
                                   backgroundImage: CachedNetworkImageProvider(
                                     userData['profilePic'] ??
                                         'https://cdn.pixabay.com/photo/2015/10/05/22/37/blank-profile-picture-973460_1280.png',
                                   ),
                                 ),
-                                const SizedBox(height: 10),
+                                const SizedBox(height: 12),
                                 Text(
                                   userData['username'] ?? 'User',
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.bold,
+                                  style: GoogleFonts.inter(
+                                    fontWeight: FontWeight.w600,
                                     fontSize: 14,
+                                    color: textColor,
                                   ),
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                 ),
-                                const SizedBox(height: 2),
+                                const SizedBox(height: 4),
                                 Text(
                                   mutualCount > 0
                                       ? "$mutualCount mutual friends"
                                       : "Suggested for you",
-                                  style: const TextStyle(
-                                    fontSize: 11,
-                                    color: Colors.grey,
+                                  style: GoogleFonts.inter(
+                                    fontSize: 11.5,
+                                    color: Colors.grey.shade500,
                                   ),
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
@@ -154,13 +198,13 @@ class SuggestedFriendsWidget extends StatelessWidget {
                                 const Spacer(),
                                 SizedBox(
                                   width: double.infinity,
-                                  height: 32,
+                                  height: 34,
                                   child: ElevatedButton(
                                     style: ElevatedButton.styleFrom(
                                       backgroundColor: Colors.blueAccent,
                                       elevation: 0,
                                       shape: RoundedRectangleBorder(
-                                        borderRadius: BorderRadius.circular(8),
+                                        borderRadius: BorderRadius.circular(10),
                                       ),
                                     ),
                                     onPressed: () async {
@@ -185,8 +229,8 @@ class SuggestedFriendsWidget extends StatelessWidget {
                                       "Follow",
                                       style: TextStyle(
                                         color: Colors.white,
-                                        fontWeight: FontWeight.bold,
-                                        fontSize: 12,
+                                        fontWeight: FontWeight.w600,
+                                        fontSize: 13,
                                       ),
                                     ),
                                   ),
@@ -208,6 +252,7 @@ class SuggestedFriendsWidget extends StatelessWidget {
   }
 }
 
+// 🌟 See All Screen (All Suggested Friends)
 class AllSuggestedFriendsScreen extends StatefulWidget {
   final String currentUid;
   const AllSuggestedFriendsScreen({super.key, required this.currentUid});
@@ -237,7 +282,7 @@ class _AllSuggestedFriendsScreenState extends State<AllSuggestedFriendsScreen> {
   @override
   Widget build(BuildContext context) {
     bool isDark = Theme.of(context).brightness == Brightness.dark;
-    Color bgColor = isDark ? const Color(0xFF0E0E0E) : Colors.white;
+    Color bgColor = isDark ? const Color(0xFF000000) : Colors.white;
     Color textColor = isDark ? Colors.white : Colors.black;
 
     return Scaffold(
@@ -248,13 +293,17 @@ class _AllSuggestedFriendsScreenState extends State<AllSuggestedFriendsScreen> {
         elevation: 0,
         title: Text(
           "Discover people",
-          style: TextStyle(fontWeight: FontWeight.bold, color: textColor),
+          style: GoogleFonts.inter(
+            fontWeight: FontWeight.w600,
+            color: textColor,
+            fontSize: 18,
+          ),
         ),
       ),
       body: Column(
         children: [
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 10),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
             child: TextField(
               onChanged: (value) =>
                   setState(() => _searchQuery = value.toLowerCase().trim()),
@@ -262,12 +311,18 @@ class _AllSuggestedFriendsScreenState extends State<AllSuggestedFriendsScreen> {
               decoration: InputDecoration(
                 hintText: "Search users...",
                 hintStyle: const TextStyle(color: Colors.grey),
-                prefixIcon: const Icon(Icons.search, color: Colors.grey),
+                prefixIcon: const Icon(
+                  CupertinoIcons.search,
+                  color: Colors.grey,
+                  size: 20,
+                ),
                 filled: true,
-                fillColor: isDark ? Colors.grey[900] : Colors.grey[200],
+                fillColor: isDark
+                    ? const Color(0xFF1C1C1E)
+                    : Colors.grey.shade100,
                 contentPadding: const EdgeInsets.symmetric(vertical: 0),
                 border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(10),
+                  borderRadius: BorderRadius.circular(12),
                   borderSide: BorderSide.none,
                 ),
               ),
@@ -280,7 +335,7 @@ class _AllSuggestedFriendsScreenState extends State<AllSuggestedFriendsScreen> {
                   .snapshots(),
               builder: (context, snapshot) {
                 if (!snapshot.hasData)
-                  return const Center(child: CircularProgressIndicator());
+                  return const Center(child: CupertinoActivityIndicator());
                 var filteredUsers = snapshot.data!.docs.where((doc) {
                   if (doc.id == widget.currentUid ||
                       _hiddenUsers.contains(doc.id) ||
@@ -296,23 +351,24 @@ class _AllSuggestedFriendsScreenState extends State<AllSuggestedFriendsScreen> {
                   return true;
                 }).toList();
 
-                if (filteredUsers.isEmpty)
+                if (filteredUsers.isEmpty) {
                   return const Center(
                     child: Text(
                       "No users found",
                       style: TextStyle(color: Colors.grey),
                     ),
                   );
+                }
 
                 return ListView(
                   physics: const BouncingScrollPhysics(),
                   children: [
                     Padding(
-                      padding: const EdgeInsets.fromLTRB(15, 20, 15, 10),
+                      padding: const EdgeInsets.fromLTRB(16, 20, 16, 10),
                       child: Text(
                         "Suggested for you",
-                        style: TextStyle(
-                          fontWeight: FontWeight.bold,
+                        style: GoogleFonts.inter(
+                          fontWeight: FontWeight.w600,
                           fontSize: 16,
                           color: textColor,
                         ),
@@ -337,12 +393,11 @@ class _AllSuggestedFriendsScreenState extends State<AllSuggestedFriendsScreen> {
                           ),
                         ),
                         contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 15,
-                          vertical: 4,
+                          horizontal: 16,
+                          vertical: 6,
                         ),
                         leading: CircleAvatar(
                           radius: 26,
-                          // 🌟 THE FIX
                           backgroundImage: CachedNetworkImageProvider(
                             userData['profilePic'] ??
                                 'https://cdn.pixabay.com/photo/2015/10/05/22/37/blank-profile-picture-973460_1280.png',
@@ -350,17 +405,17 @@ class _AllSuggestedFriendsScreenState extends State<AllSuggestedFriendsScreen> {
                         ),
                         title: Text(
                           userData['username'] ?? 'User',
-                          style: TextStyle(
-                            fontWeight: FontWeight.bold,
+                          style: GoogleFonts.inter(
+                            fontWeight: FontWeight.w600,
                             color: textColor,
-                            fontSize: 15,
+                            fontSize: 14.5,
                           ),
                         ),
                         subtitle: Text(
                           subtitle,
-                          style: const TextStyle(
-                            fontSize: 13,
-                            color: Colors.grey,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: Colors.grey.shade500,
                           ),
                         ),
                         trailing: Row(
@@ -370,7 +425,7 @@ class _AllSuggestedFriendsScreenState extends State<AllSuggestedFriendsScreen> {
                               height: 32,
                               child: ElevatedButton(
                                 style: ElevatedButton.styleFrom(
-                                  backgroundColor: const Color(0xFF4C68FF),
+                                  backgroundColor: Colors.blueAccent,
                                   shape: RoundedRectangleBorder(
                                     borderRadius: BorderRadius.circular(8),
                                   ),
@@ -402,7 +457,7 @@ class _AllSuggestedFriendsScreenState extends State<AllSuggestedFriendsScreen> {
                                   "Follow",
                                   style: TextStyle(
                                     color: Colors.white,
-                                    fontWeight: FontWeight.bold,
+                                    fontWeight: FontWeight.w600,
                                     fontSize: 13,
                                   ),
                                 ),
@@ -415,8 +470,8 @@ class _AllSuggestedFriendsScreenState extends State<AllSuggestedFriendsScreen> {
                               child: Padding(
                                 padding: const EdgeInsets.all(5.0),
                                 child: Icon(
-                                  Icons.close,
-                                  color: textColor,
+                                  CupertinoIcons.multiply,
+                                  color: Colors.grey.shade400,
                                   size: 20,
                                 ),
                               ),

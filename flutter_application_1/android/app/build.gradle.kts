@@ -4,7 +4,7 @@ import java.io.FileInputStream
 plugins {
     id("com.android.application")
     id("com.google.gms.google-services")
-    id("com.google.firebase.crashlytics") // 🌟 THE FIX: ఇక్కడ యాడ్ చేసాం బాస్!
+    id("com.google.firebase.crashlytics")
     id("kotlin-android")
     id("dev.flutter.flutter-gradle-plugin")
 }
@@ -30,7 +30,6 @@ android {
         jvmTarget = "17"
     }
 
-    // 🌟 ఫ్లేవర్స్ సెటప్ ఇక్కడ చేసాము
     flavorDimensions.add("default")
     productFlavors {
         create("dev") {
@@ -68,8 +67,12 @@ android {
     buildTypes {
         getByName("release") {
             signingConfig = signingConfigs.getByName("release")
-            isMinifyEnabled = false
-            isShrinkResources = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
         }
         getByName("debug") {
             signingConfig = signingConfigs.getByName("debug")

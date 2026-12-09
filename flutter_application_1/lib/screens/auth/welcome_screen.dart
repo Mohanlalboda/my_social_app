@@ -3,7 +3,7 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'login_screen.dart';
-import 'sign_up_screen.dart';
+import 'phone_auth_screen.dart'; // 🌟 THE FIX: ఇక్కడ Phone Auth ని ఇంపోర్ట్ చేశాం
 import '../../utils/constants.dart';
 
 class WelcomeScreen extends StatelessWidget {
@@ -21,10 +21,7 @@ class WelcomeScreen extends StatelessWidget {
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              // 🌟 టాప్ స్పేస్ బ్యాలెన్స్ చేశాం
               const SizedBox(height: 70),
-
-              // ✨ యాప్ పేరు
               FittedBox(
                 fit: BoxFit.scaleDown,
                 child: ShaderMask(
@@ -42,10 +39,7 @@ class WelcomeScreen extends StatelessWidget {
                   ),
                 ),
               ),
-
               const SizedBox(height: 15),
-
-              // 📜 సబ్‌టైటిల్
               Text(
                 "Connect with your community 🌟",
                 style: TextStyle(
@@ -54,29 +48,25 @@ class WelcomeScreen extends StatelessWidget {
                   fontWeight: FontWeight.w500,
                 ),
               ),
-
-              // 🌟 1. APP LOGO (యాప్ పేరు కింద ఒక అందమైన గ్రేడియంట్ కమ్యూనిటీ లోగో యాడ్ చేశాం)
               ShaderMask(
                 shaderCallback: (bounds) => brandGradient.createShader(
                   Rect.fromLTWH(0, 0, bounds.width, bounds.height),
                 ),
                 child: const Icon(
-                  Icons
-                      .diversity_3_outlined, // కమ్యూనిటీని రిప్రజెంట్ చేసే మోడర్న్ ఐకాన్
+                  Icons.diversity_3_outlined,
                   size: 75,
                   color: Colors.white,
                 ),
               ),
-
               const SizedBox(height: 15),
-
               const Spacer(),
 
               // 🆕 New User? Sign Up బటన్
               GestureDetector(
+                // 🌟 THE FIX: Sign Up నొక్కితే ముందు Phone OTP స్క్రీన్ కి వెళ్తుంది!
                 onTap: () => Navigator.push(
                   context,
-                  MaterialPageRoute(builder: (_) => const SignUpScreen()),
+                  MaterialPageRoute(builder: (_) => const PhoneAuthScreen()),
                 ),
                 child: Container(
                   width: double.infinity,
@@ -103,7 +93,6 @@ class WelcomeScreen extends StatelessWidget {
                   ),
                 ),
               ),
-
               const SizedBox(height: 16),
 
               // 🔑 Already a User? Sign In బటన్
@@ -137,7 +126,6 @@ class WelcomeScreen extends StatelessWidget {
                   ),
                 ),
               ),
-
               const SizedBox(height: 60),
             ],
           ),

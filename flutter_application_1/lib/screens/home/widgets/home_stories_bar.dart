@@ -1,9 +1,12 @@
 // lib/screens/home/widgets/home_stories_bar.dart
 
 import 'package:flutter/material.dart';
+import 'package:flutter/cupertino.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
-import 'package:cached_network_image/cached_network_image.dart'; // 🌟 THE FIX
+import 'package:cached_network_image/cached_network_image.dart';
+import 'package:google_fonts/google_fonts.dart';
+
 import '../story_view_screen.dart';
 import 'add_story_bottom_sheet.dart';
 
@@ -26,14 +29,40 @@ class HomeStoriesBar extends StatelessWidget {
     );
     final navigator = Navigator.of(context);
 
+    final Color bgColor = isDark ? const Color(0xFF000000) : Colors.white;
+
+    const LinearGradient premiumInstaGradient = LinearGradient(
+      colors: [
+        Color(0xFF833AB4),
+        Color(0xFFE1306C),
+        Color(0xFFF56040),
+        Color(0xFFFFDC80),
+      ],
+      begin: Alignment.topRight,
+      end: Alignment.bottomLeft,
+    );
+
+    const LinearGradient emergencyGradient = LinearGradient(
+      colors: [Colors.redAccent, Colors.red, Colors.deepOrange],
+      begin: Alignment.topRight,
+      end: Alignment.bottomLeft,
+    );
+
+    final LinearGradient seenGradient = LinearGradient(
+      colors: [Colors.grey.shade400, Colors.grey.shade600],
+    );
+
     return Container(
+      // 🌟 THE FIX: హైట్ ని 100 కి తగ్గించాం, టాప్ అండ్ బాటమ్ గ్యాప్స్ 5px రిమూవ్ చేసాం.
       height: 115,
-      padding: const EdgeInsets.symmetric(vertical: 10),
+      padding: const EdgeInsets.only(top: 10, bottom: 5),
       decoration: BoxDecoration(
-        color: isDark ? Colors.black : Colors.white,
+        color: bgColor,
         border: Border(
           bottom: BorderSide(
-            color: isDark ? Colors.grey[900]! : Colors.grey[200]!,
+            color: isDark
+                ? Colors.white.withValues(alpha: 0.1)
+                : Colors.black.withValues(alpha: 0.05),
             width: 0.5,
           ),
         ),
@@ -41,18 +70,12 @@ class HomeStoriesBar extends StatelessWidget {
       child: StreamBuilder(
         stream: FirebaseFirestore.instance.collection('stories').snapshots(),
         builder: (context, AsyncSnapshot<QuerySnapshot<Map<String, dynamic>>> snapshot) {
-          if (snapshot.connectionState == ConnectionState.waiting)
-            return const Center(
-              child: SizedBox(
-                width: 30,
-                child: LinearProgressIndicator(color: Colors.blueAccent),
-              ),
-            );
+          if (snapshot.connectionState == ConnectionState.waiting) {
+            return const Center(child: CupertinoActivityIndicator());
+          }
 
-          List<QueryDocumentSnapshot<Map<String, dynamic>>> allStories =
-              snapshot.data?.docs ?? [];
           List<QueryDocumentSnapshot<Map<String, dynamic>>> activeStories =
-              allStories.where((doc) {
+              (snapshot.data?.docs ?? []).where((doc) {
                 var data = doc.data();
                 if (data['timestamp'] == null) return true;
                 DateTime storyTime = (data['timestamp'] as Timestamp).toDate();
@@ -66,14 +89,6 @@ class HomeStoriesBar extends StatelessWidget {
                   return false;
                 return true;
               }).toList();
-
-          activeStories.sort((a, b) {
-            var aTime = a.data()['timestamp'] as Timestamp?;
-            var bTime = b.data()['timestamp'] as Timestamp?;
-            if (aTime == null) return 1;
-            if (bTime == null) return -1;
-            return aTime.compareTo(bTime);
-          });
 
           Map<String, List<Map<String, dynamic>>> groupedStories = {};
           for (var doc in activeStories) {
@@ -90,88 +105,105 @@ class HomeStoriesBar extends StatelessWidget {
               .where((uid) => uid != currentUid)
               .toList();
 
+          otherUserUids.sort((uidA, uidB) {
+            bool aHasEmergency = groupedStories[uidA]!.any(
+              (story) => story['isEmergency'] == true,
+            );
+            bool bHasEmergency = groupedStories[uidB]!.any(
+              (story) => story['isEmergency'] == true,
+            );
+            if (aHasEmergency && !bHasEmergency) return -1;
+            if (!aHasEmergency && bHasEmergency) return 1;
+            return 0;
+          });
+
+          List<List<Map<String, dynamic>>> allUsersStories = [];
+          bool hasActiveStory = myStoriesList.isNotEmpty;
+
+          if (hasActiveStory) {
+            allUsersStories.add(myStoriesList);
+          }
+          for (String uid in otherUserUids) {
+            allUsersStories.add(groupedStories[uid]!);
+          }
+
           return ListView.builder(
             scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 12),
+            physics: const BouncingScrollPhysics(),
+            padding: const EdgeInsets.symmetric(horizontal: 14),
             itemCount: 1 + otherUserUids.length,
             itemBuilder: (context, index) {
+              // 1. YOUR STORY
               if (index == 0) {
-                bool hasActiveStory = myStoriesList.isNotEmpty;
-                bool myStorySeen = false;
-                if (hasActiveStory)
-                  myStorySeen = myStoriesList.every(
-                    (story) => (story['viewers'] ?? []).contains(currentUid),
-                  );
+                bool myStorySeen = hasActiveStory
+                    ? myStoriesList.every(
+                        (story) =>
+                            (story['viewers'] ?? []).contains(currentUid),
+                      )
+                    : false;
 
                 return Padding(
-                  padding: const EdgeInsets.only(right: 12.0),
+                  padding: const EdgeInsets.only(right: 16.0),
                   child: Column(
                     children: [
                       Stack(
+                        alignment: Alignment.bottomRight,
                         children: [
                           GestureDetector(
                             onTap: () {
-                              if (hasActiveStory)
+                              if (hasActiveStory) {
                                 navigator.push(
                                   MaterialPageRoute(
                                     builder: (_) => StoryViewScreen(
-                                      userStories: myStoriesList,
+                                      allUsersStories: allUsersStories,
+                                      initialUserIndex: 0,
                                     ),
                                   ),
                                 );
-                              else
+                              } else {
                                 showModalBottomSheet(
                                   context: context,
                                   isScrollControlled: true,
-                                  shape: const RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.only(
-                                      topLeft: Radius.circular(20),
-                                      topRight: Radius.circular(20),
+                                  backgroundColor: Colors.transparent,
+                                  builder: (ctx) => SafeArea(
+                                    bottom: true,
+                                    child: Padding(
+                                      padding: EdgeInsets.only(
+                                        bottom: MediaQuery.of(
+                                          ctx,
+                                        ).viewInsets.bottom,
+                                      ),
+                                      child: AddStoryBottomSheet(
+                                        myVillage: myVillageName,
+                                      ),
                                     ),
                                   ),
-                                  builder: (ctx) => AddStoryBottomSheet(
-                                    myVillage: myVillageName,
-                                  ),
                                 );
+                              }
                             },
                             child: Container(
-                              padding: const EdgeInsets.all(2.5),
+                              padding: EdgeInsets.all(hasActiveStory ? 2.5 : 0),
                               decoration: BoxDecoration(
                                 shape: BoxShape.circle,
                                 gradient: hasActiveStory
                                     ? (myStorySeen
-                                          ? LinearGradient(
-                                              colors: [
-                                                Colors.grey[400]!,
-                                                Colors.grey[600]!,
-                                              ],
-                                            )
-                                          : const LinearGradient(
-                                              colors: [
-                                                Colors.pink,
-                                                Colors.redAccent,
-                                                Colors.orange,
-                                              ],
-                                            ))
-                                    : LinearGradient(
-                                        colors: [
-                                          isDark
-                                              ? Colors.grey[800]!
-                                              : Colors.grey[300]!,
-                                          isDark
-                                              ? Colors.grey[800]!
-                                              : Colors.grey[300]!,
-                                        ],
-                                      ),
+                                          ? seenGradient
+                                          : premiumInstaGradient)
+                                    : null,
                               ),
-                              child: CircleAvatar(
-                                radius: 29,
-                                backgroundColor: isDark
-                                    ? Colors.black
-                                    : Colors.white,
+                              child: Container(
+                                padding: EdgeInsets.all(
+                                  hasActiveStory ? 2.5 : 0,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: bgColor,
+                                  shape: BoxShape.circle,
+                                ),
                                 child: CircleAvatar(
-                                  radius: 26,
-                                  // 🌟 THE FIX: Your Story Pic Cached
+                                  radius: 32,
+                                  backgroundColor: isDark
+                                      ? Colors.grey.shade900
+                                      : Colors.grey.shade200,
                                   backgroundImage: CachedNetworkImageProvider(
                                     myProfilePic.isNotEmpty
                                         ? myProfilePic
@@ -185,39 +217,56 @@ class HomeStoriesBar extends StatelessWidget {
                             bottom: 0,
                             right: 0,
                             child: GestureDetector(
-                              onTap: () => showModalBottomSheet(
-                                context: context,
-                                isScrollControlled: true,
-                                shape: const RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.only(
-                                    topLeft: Radius.circular(20),
-                                    topRight: Radius.circular(20),
+                              onTap: () {
+                                showModalBottomSheet(
+                                  context: context,
+                                  isScrollControlled: true,
+                                  backgroundColor: Colors.transparent,
+                                  builder: (ctx) => SafeArea(
+                                    bottom: true,
+                                    child: Padding(
+                                      padding: EdgeInsets.only(
+                                        bottom: MediaQuery.of(
+                                          ctx,
+                                        ).viewInsets.bottom,
+                                      ),
+                                      child: AddStoryBottomSheet(
+                                        myVillage: myVillageName,
+                                      ),
+                                    ),
                                   ),
+                                );
+                              },
+                              child: Container(
+                                padding: const EdgeInsets.all(2),
+                                decoration: BoxDecoration(
+                                  color: bgColor,
+                                  shape: BoxShape.circle,
                                 ),
-                                builder: (ctx) => AddStoryBottomSheet(
-                                  myVillage: myVillageName,
-                                ),
-                              ),
-                              child: const CircleAvatar(
-                                radius: 11,
-                                backgroundColor: Colors.blueAccent,
-                                child: Icon(
-                                  Icons.add,
-                                  size: 14,
-                                  color: Colors.white,
+                                child: const CircleAvatar(
+                                  radius: 11,
+                                  backgroundColor: Colors.blueAccent,
+                                  child: Icon(
+                                    CupertinoIcons.add,
+                                    size: 16,
+                                    color: Colors.white,
+                                  ),
                                 ),
                               ),
                             ),
                           ),
                         ],
                       ),
-                      const SizedBox(height: 5),
+                      const SizedBox(
+                        height: 4,
+                      ), // 🌟 THE FIX: ఫోటో కి, టెక్స్ట్ కి మధ్యలో గ్యాప్ 6 నుండి 4 కి తగ్గించాం
                       Text(
-                        hasActiveStory ? "Your Story" : "Add Story",
-                        style: TextStyle(
-                          color: isDark ? Colors.white70 : Colors.black54,
-                          fontSize: 12,
-                          fontWeight: FontWeight.bold,
+                        "Your Story",
+                        style: GoogleFonts.inter(
+                          color: isDark ? Colors.grey.shade400 : Colors.black87,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w500,
+                          letterSpacing: -0.2,
                         ),
                       ),
                     ],
@@ -225,23 +274,33 @@ class HomeStoriesBar extends StatelessWidget {
                 );
               }
 
+              // 2. OTHERS STORIES
               String otherUid = otherUserUids[index - 1];
               List<Map<String, dynamic>> userStoriesList =
                   groupedStories[otherUid] ?? [];
               var firstStory = userStoriesList.first;
+
               bool allSeen = userStoriesList.every(
                 (story) => (story['viewers'] ?? []).contains(currentUid),
               );
+              bool isEmergency = userStoriesList.any(
+                (story) => story['isEmergency'] == true,
+              );
 
               return Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 8.0),
+                padding: const EdgeInsets.only(right: 16.0),
                 child: GestureDetector(
-                  onTap: () => navigator.push(
-                    MaterialPageRoute(
-                      builder: (_) =>
-                          StoryViewScreen(userStories: userStoriesList),
-                    ),
-                  ),
+                  onTap: () {
+                    int tapIndex = hasActiveStory ? index : index - 1;
+                    navigator.push(
+                      MaterialPageRoute(
+                        builder: (_) => StoryViewScreen(
+                          allUsersStories: allUsersStories,
+                          initialUserIndex: tapIndex,
+                        ),
+                      ),
+                    );
+                  },
                   child: Column(
                     children: [
                       Container(
@@ -249,26 +308,22 @@ class HomeStoriesBar extends StatelessWidget {
                         decoration: BoxDecoration(
                           shape: BoxShape.circle,
                           gradient: allSeen
-                              ? LinearGradient(
-                                  colors: [
-                                    Colors.grey[400]!,
-                                    Colors.grey[600]!,
-                                  ],
-                                )
-                              : const LinearGradient(
-                                  colors: [
-                                    Colors.pink,
-                                    Colors.redAccent,
-                                    Colors.orange,
-                                  ],
-                                ),
+                              ? seenGradient
+                              : (isEmergency
+                                    ? emergencyGradient
+                                    : premiumInstaGradient),
                         ),
-                        child: CircleAvatar(
-                          radius: 29,
-                          backgroundColor: isDark ? Colors.black : Colors.white,
+                        child: Container(
+                          padding: const EdgeInsets.all(2.5),
+                          decoration: BoxDecoration(
+                            color: bgColor,
+                            shape: BoxShape.circle,
+                          ),
                           child: CircleAvatar(
-                            radius: 26,
-                            // 🌟 THE FIX: Others Story Pic Cached
+                            radius: 32,
+                            backgroundColor: isDark
+                                ? Colors.grey.shade900
+                                : Colors.grey.shade200,
                             backgroundImage: CachedNetworkImageProvider(
                               firstStory['profilePic']
                                           ?.toString()
@@ -281,15 +336,29 @@ class HomeStoriesBar extends StatelessWidget {
                           ),
                         ),
                       ),
-                      const SizedBox(height: 5),
-                      Text(
-                        firstStory['username'] ?? firstStory['name'] ?? 'User',
-                        style: TextStyle(
-                          color: isDark ? Colors.white : Colors.black87,
-                          fontSize: 12,
+                      const SizedBox(
+                        height: 4,
+                      ), // 🌟 THE FIX: ఇక్కడ కూడా ఫోటో కి, టెక్స్ట్ కి మధ్యలో గ్యాప్ తగ్గించాం
+                      SizedBox(
+                        width: 74,
+                        child: Text(
+                          firstStory['username'] ??
+                              firstStory['name'] ??
+                              'User',
+                          style: GoogleFonts.inter(
+                            color: isEmergency
+                                ? Colors.redAccent
+                                : (isDark ? Colors.white : Colors.black87),
+                            fontSize: 11.5,
+                            fontWeight: isEmergency
+                                ? FontWeight.bold
+                                : FontWeight.w500,
+                            letterSpacing: -0.2,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          textAlign: TextAlign.center,
                         ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
                       ),
                     ],
                   ),

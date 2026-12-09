@@ -1,11 +1,15 @@
 // lib/screens/profile/settings_screen.dart
+
 import 'package:flutter/material.dart';
+import 'package:flutter/cupertino.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:google_fonts/google_fonts.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'edit_profile_screen.dart';
+import '../auth/welcome_screen.dart';
 import '../../services/firestore_methods.dart';
-import '../../services/fcm_sender_service.dart';
+import '../../services/push_notification_service.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -15,61 +19,65 @@ class SettingsScreen extends StatefulWidget {
 }
 
 class _SettingsScreenState extends State<SettingsScreen> {
-  final String _currentUid = FirebaseAuth.instance.currentUser!.uid;
   bool _isPrivateAccount = false;
   bool _notificationsMuted = false;
 
   void _resetPassword(String email) async {
-    final scaffoldMessenger = ScaffoldMessenger.of(context);
+    final messenger = ScaffoldMessenger.of(context);
+
     try {
       await FirebaseAuth.instance.sendPasswordResetEmail(email: email);
-      if (!mounted) return;
-      scaffoldMessenger.showSnackBar(
+      messenger.showSnackBar(
         const SnackBar(
           content: Text('Password reset link sent to your email! 📧'),
           backgroundColor: Colors.green,
         ),
       );
     } catch (e) {
-      if (!mounted) return;
-      scaffoldMessenger.showSnackBar(
+      messenger.showSnackBar(
         SnackBar(content: Text('Error: $e'), backgroundColor: Colors.redAccent),
       );
     }
   }
 
-  void _showDeleteAccountDialog() {
-    final scaffoldMessenger = ScaffoldMessenger.of(context);
+  void _showDeleteAccountDialog(String currentUid) {
     showDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text(
-          'Delete Account? ⚠️',
-          style: TextStyle(
-            color: Colors.redAccent,
-            fontWeight: FontWeight.bold,
-          ),
-        ),
+      useRootNavigator: true,
+      builder: (ctx) => CupertinoAlertDialog(
+        title: const Text('Delete Account? ⚠️'),
         content: const Text(
-          'Are you sure you want to permanently delete your account? All your posts, reels, and data will be lost.',
+          'Are you sure you want to permanently delete your account? All your posts, reels, and data will be lost forever.',
         ),
         actions: [
-          TextButton(
+          CupertinoDialogAction(
             onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancel'),
+            child: const Text(
+              'Cancel',
+              style: TextStyle(color: Colors.blueAccent),
+            ),
           ),
-          TextButton(
+          CupertinoDialogAction(
+            isDestructiveAction: true,
             onPressed: () async {
+              final messenger = ScaffoldMessenger.of(context);
+              final navigator = Navigator.of(context, rootNavigator: true);
               Navigator.pop(ctx);
+
               try {
+                await PushNotificationService.clearDeviceToken();
                 await FirebaseFirestore.instance
                     .collection('users')
-                    .doc(_currentUid)
+                    .doc(currentUid)
                     .delete();
                 await FirebaseAuth.instance.currentUser!.delete();
+
+                navigator.pushAndRemoveUntil(
+                  MaterialPageRoute(builder: (_) => const WelcomeScreen()),
+                  (route) => false,
+                );
               } catch (e) {
-                if (!mounted) return;
-                scaffoldMessenger.showSnackBar(
+                messenger.showSnackBar(
                   const SnackBar(
                     content: Text(
                       'Please re-login and try again to delete account.',
@@ -79,13 +87,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 );
               }
             },
-            child: const Text(
-              'Delete Permanently',
-              style: TextStyle(
-                color: Colors.redAccent,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
+            child: const Text('Delete Permanently'),
           ),
         ],
       ),
@@ -94,19 +96,27 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final currentUser = FirebaseAuth.instance.currentUser;
+    if (currentUser == null) {
+      return const Scaffold(body: Center(child: CupertinoActivityIndicator()));
+    }
+
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final textColor = isDark ? Colors.white : Colors.black;
+    final bgColor = isDark ? const Color(0xFF000000) : Colors.grey.shade100;
+    final cardColor = isDark ? const Color(0xFF1C1C1E) : Colors.white;
 
     return Scaffold(
-      backgroundColor: isDark ? Colors.black : Colors.white,
+      backgroundColor: bgColor,
       appBar: AppBar(
-        backgroundColor: isDark ? Colors.black : Colors.white,
-        elevation: 0.5,
+        backgroundColor: bgColor,
+        elevation: 0,
+        centerTitle: true,
         iconTheme: IconThemeData(color: textColor),
         title: Text(
           'Settings & Privacy',
-          style: TextStyle(
-            fontWeight: FontWeight.bold,
+          style: GoogleFonts.inter(
+            fontWeight: FontWeight.w700,
             fontSize: 18,
             color: textColor,
           ),
@@ -115,194 +125,220 @@ class _SettingsScreenState extends State<SettingsScreen> {
       body: StreamBuilder<DocumentSnapshot>(
         stream: FirebaseFirestore.instance
             .collection('users')
-            .doc(_currentUid)
+            .doc(currentUser.uid)
             .snapshots(),
         builder: (context, snapshot) {
-          if (!snapshot.hasData)
-            return const Center(child: CircularProgressIndicator());
+          if (!snapshot.hasData || !snapshot.data!.exists) {
+            return const Center(child: CupertinoActivityIndicator());
+          }
 
           var userData = snapshot.data!.data() as Map<String, dynamic>? ?? {};
           _isPrivateAccount = userData['isPrivate'] ?? false;
 
           return ListView(
-            padding: const EdgeInsets.symmetric(vertical: 10),
+            physics: const BouncingScrollPhysics(),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
             children: [
-              _buildSectionHeader('Account', Colors.blueAccent),
-              ListTile(
-                leading: const Icon(Icons.person_outline_rounded, size: 28),
-                title: const Text(
-                  'Edit Profile',
-                  style: TextStyle(fontWeight: FontWeight.w600),
-                ),
-                subtitle: const Text(
-                  'Change name, bio, village, and photo',
-                  style: TextStyle(fontSize: 12, color: Colors.grey),
-                ),
-                trailing: const Icon(
-                  Icons.arrow_forward_ios_rounded,
-                  size: 16,
-                  color: Colors.grey,
-                ),
-                onTap: () => Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (_) => EditProfileScreen(userData: userData),
-                  ),
-                ),
-              ),
-              ListTile(
-                leading: const Icon(Icons.bookmark_border_rounded, size: 28),
-                title: const Text(
-                  'Saved Collections',
-                  style: TextStyle(fontWeight: FontWeight.w600),
-                ),
-                trailing: const Icon(
-                  Icons.arrow_forward_ios_rounded,
-                  size: 16,
-                  color: Colors.grey,
-                ),
-                onTap: () {
-                  // 🌟 THE FIX: "saved" అనే ఆర్గ్యుమెంట్‌ని పంపిస్తుంది. అప్పుడు ప్రొఫైల్ పేజీ ట్యాబ్ మారుతుంది.
-                  Navigator.pop(context, 'saved');
-                },
-              ),
-              ListTile(
-                leading: const Icon(Icons.lock_reset_rounded, size: 28),
-                title: const Text(
-                  'Change Password',
-                  style: TextStyle(fontWeight: FontWeight.w600),
-                ),
-                trailing: const Icon(
-                  Icons.arrow_forward_ios_rounded,
-                  size: 16,
-                  color: Colors.grey,
-                ),
-                onTap: () => _resetPassword(userData['email'] ?? ''),
-              ),
-              const Divider(height: 30),
-
-              _buildSectionHeader('Privacy & Security', Colors.green),
-              SwitchListTile(
-                activeThumbColor: Colors.blueAccent,
-                secondary: const Icon(Icons.lock_outline_rounded, size: 28),
-                title: const Text(
-                  'Private Account',
-                  style: TextStyle(fontWeight: FontWeight.w600),
-                ),
-                subtitle: const Text(
-                  'Show a lock icon 🔒 next to your name',
-                  style: TextStyle(fontSize: 12, color: Colors.grey),
-                ),
-                value: _isPrivateAccount,
-                onChanged: (val) async {
-                  await FirebaseFirestore.instance
-                      .collection('users')
-                      .doc(_currentUid)
-                      .update({'isPrivate': val});
-                },
-              ),
-              ListTile(
-                leading: const Icon(
-                  Icons.block_flipped,
-                  size: 28,
-                  color: Colors.redAccent,
-                ),
-                title: const Text(
-                  'Blocked Users',
-                  style: TextStyle(fontWeight: FontWeight.w600),
-                ),
-                trailing: const Icon(
-                  Icons.arrow_forward_ios_rounded,
-                  size: 16,
-                  color: Colors.grey,
-                ),
-                onTap: () {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('No blocked users found! 🛑')),
-                  );
-                },
-              ),
-              const Divider(height: 30),
-
-              _buildSectionHeader('App Preferences', Colors.orangeAccent),
-              ListTile(
-                leading: const Icon(Icons.dark_mode_outlined, size: 28),
-                title: const Text(
-                  'Theme (Dark / Light)',
-                  style: TextStyle(fontWeight: FontWeight.w600),
-                ),
-                subtitle: Text(
-                  isDark ? 'Dark Mode Active' : 'Light Mode Active',
-                  style: const TextStyle(fontSize: 12, color: Colors.grey),
-                ),
-                trailing: const Icon(
-                  Icons.arrow_forward_ios_rounded,
-                  size: 16,
-                  color: Colors.grey,
-                ),
-                onTap: () {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text('Use System Settings to change Theme! 🌗'),
+              _buildSectionTitle('Account Center', isDark),
+              _buildSettingsGroup(
+                cardColor: cardColor,
+                children: [
+                  _buildSettingsTile(
+                    icon: CupertinoIcons.person_circle,
+                    iconColor: Colors.blueAccent,
+                    title: 'Edit Profile',
+                    subtitle: 'Name, bio, village, and photo',
+                    textColor: textColor,
+                    onTap: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => EditProfileScreen(userData: userData),
+                      ),
                     ),
-                  );
-                },
+                  ),
+                  _buildDivider(isDark),
+                  _buildSettingsTile(
+                    icon: CupertinoIcons.bookmark,
+                    iconColor: Colors.amber,
+                    title: 'Saved Collections',
+                    textColor: textColor,
+                    onTap: () {
+                      Navigator.pop(context, 'saved');
+                    },
+                  ),
+                  _buildDivider(isDark),
+                  _buildSettingsTile(
+                    icon: CupertinoIcons.lock_shield,
+                    iconColor: Colors.green,
+                    title: 'Change Password',
+                    textColor: textColor,
+                    onTap: () => _resetPassword(userData['email'] ?? ''),
+                    isLast: true,
+                  ),
+                ],
               ),
-              SwitchListTile(
-                activeThumbColor: Colors.blueAccent,
-                secondary: const Icon(
-                  Icons.notifications_off_outlined,
-                  size: 28,
-                ),
-                title: const Text(
-                  'Mute Push Notifications',
-                  style: TextStyle(fontWeight: FontWeight.w600),
-                ),
-                value: _notificationsMuted,
-                onChanged: (val) {
-                  setState(() => _notificationsMuted = val);
-                },
-              ),
-              const Divider(height: 30),
+              const SizedBox(height: 25),
 
-              _buildSectionHeader('About & Legal', Colors.purpleAccent),
-              ListTile(
-                leading: const Icon(Icons.help_outline_rounded, size: 28),
-                title: const Text(
-                  'Help Center & Guidelines',
-                  style: TextStyle(fontWeight: FontWeight.w600),
-                ),
-                onTap: () {},
+              _buildSectionTitle('Privacy & Security', isDark),
+              _buildSettingsGroup(
+                cardColor: cardColor,
+                children: [
+                  _buildSwitchTile(
+                    icon: CupertinoIcons.lock,
+                    iconColor: Colors.indigo,
+                    title: 'Private Account',
+                    subtitle: 'Show a lock icon 🔒 next to your name',
+                    textColor: textColor,
+                    value: _isPrivateAccount,
+                    onChanged: (val) async {
+                      await FirebaseFirestore.instance
+                          .collection('users')
+                          .doc(currentUser.uid)
+                          .update({'isPrivate': val});
+                    },
+                  ),
+                  _buildDivider(isDark),
+                  _buildSettingsTile(
+                    icon: CupertinoIcons.nosign,
+                    iconColor: Colors.redAccent,
+                    title: 'Blocked Users',
+                    textColor: textColor,
+                    onTap: () {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text('No blocked users found! 🛑'),
+                        ),
+                      );
+                    },
+                    isLast: true,
+                  ),
+                ],
               ),
-              ListTile(
-                leading: const Icon(Icons.policy_outlined, size: 28),
-                title: const Text(
-                  'Privacy Policy',
-                  style: TextStyle(fontWeight: FontWeight.w600),
-                ),
-                trailing: const Icon(
-                  Icons.open_in_new_rounded,
-                  size: 16,
-                  color: Colors.blueAccent,
-                ),
-                onTap: () async {
-                  final scaffoldMessenger = ScaffoldMessenger.of(context);
-                  final Uri url = Uri.parse(
-                    'https://docs.google.com/document/d/e/2PACX-1vQTNVeG8-x5T-XcD3hyvzE4ph0vD655He5oSj-30OIodXieFKeyWQRjuVn2tw2WAZtuWjwN6CpPCjsd/pub',
-                  );
-                  if (!await launchUrl(
-                    url,
-                    mode: LaunchMode.externalApplication,
-                  )) {
-                    if (!mounted) return;
-                    scaffoldMessenger.showSnackBar(
-                      const SnackBar(content: Text('Could not open link!')),
-                    );
-                  }
-                },
+              const SizedBox(height: 25),
+
+              _buildSectionTitle('App Preferences', isDark),
+              _buildSettingsGroup(
+                cardColor: cardColor,
+                children: [
+                  _buildSettingsTile(
+                    icon: isDark
+                        ? CupertinoIcons.moon_fill
+                        : CupertinoIcons.sun_max_fill,
+                    iconColor: isDark
+                        ? Colors.purpleAccent
+                        : Colors.orangeAccent,
+                    title: 'Theme',
+                    subtitle: isDark ? 'Dark Mode Active' : 'Light Mode Active',
+                    textColor: textColor,
+                    onTap: () {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text(
+                            'Use System Settings to change Theme! 🌗',
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                  _buildDivider(isDark),
+                  _buildSwitchTile(
+                    icon: CupertinoIcons.bell_slash,
+                    iconColor: Colors.deepOrangeAccent,
+                    title: 'Mute Push Notifications',
+                    textColor: textColor,
+                    value: _notificationsMuted,
+                    isLast: true,
+                    onChanged: (val) {
+                      setState(() => _notificationsMuted = val);
+                    },
+                  ),
+                ],
               ),
+              const SizedBox(height: 25),
+
+              _buildSectionTitle('About & Legal', isDark),
+              _buildSettingsGroup(
+                cardColor: cardColor,
+                children: [
+                  _buildSettingsTile(
+                    icon: CupertinoIcons.question_circle,
+                    iconColor: Colors.teal,
+                    title: 'Help Center & Guidelines',
+                    textColor: textColor,
+                    onTap: () {},
+                  ),
+                  _buildDivider(isDark),
+                  _buildSettingsTile(
+                    icon: CupertinoIcons.doc_text,
+                    iconColor: Colors.grey.shade600,
+                    title: 'Privacy Policy',
+                    textColor: textColor,
+                    trailingIcon: CupertinoIcons.arrow_up_right_square,
+                    onTap: () async {
+                      final messenger = ScaffoldMessenger.of(context);
+                      final Uri url = Uri.parse(
+                        'https://docs.google.com/document/d/e/2PACX-1vQTNVeG8-x5T-XcD3hyvzE4ph0vD655He5oSj-30OIodXieFKeyWQRjuVn2tw2WAZtuWjwN6CpPCjsd/pub',
+                      );
+
+                      if (!await launchUrl(
+                        url,
+                        mode: LaunchMode.externalApplication,
+                      )) {
+                        messenger.showSnackBar(
+                          const SnackBar(content: Text('Could not open link!')),
+                        );
+                      }
+                    },
+                    isLast: true,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 25),
+
+              _buildSettingsGroup(
+                cardColor: cardColor,
+                children: [
+                  _buildSettingsTile(
+                    icon: CupertinoIcons.delete,
+                    iconColor: Colors.redAccent,
+                    title: 'Delete Account',
+                    titleColor: Colors.redAccent,
+                    textColor: textColor,
+                    hideTrailing: true,
+                    onTap: () => _showDeleteAccountDialog(currentUser.uid),
+                  ),
+                  _buildDivider(isDark),
+                  _buildSettingsTile(
+                    icon: CupertinoIcons.square_arrow_right,
+                    iconColor: Colors.redAccent,
+                    title: 'Log Out',
+                    titleColor: Colors.redAccent,
+                    textColor: textColor,
+                    hideTrailing: true,
+                    isLast: true,
+                    onTap: () async {
+                      final navigator = Navigator.of(
+                        context,
+                        rootNavigator: true,
+                      );
+
+                      await PushNotificationService.clearDeviceToken();
+                      await FirestoreMethods().updateActiveStatus(false);
+                      await FirebaseAuth.instance.signOut();
+
+                      navigator.pushAndRemoveUntil(
+                        MaterialPageRoute(
+                          builder: (_) => const WelcomeScreen(),
+                        ),
+                        (route) => false,
+                      );
+                    },
+                  ),
+                ],
+              ),
+
               const Padding(
-                padding: EdgeInsets.only(top: 20, bottom: 20),
+                padding: EdgeInsets.only(top: 30, bottom: 40),
                 child: Center(
                   child: Text(
                     'MyBanjara App v1.0.0\nMade with ❤️',
@@ -315,89 +351,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                 ),
               ),
-              const Divider(height: 10),
-
-              _buildSectionHeader('Sign In & Security', Colors.redAccent),
-              ListTile(
-                leading: const Icon(
-                  Icons.delete_forever_rounded,
-                  size: 28,
-                  color: Colors.redAccent,
-                ),
-                title: const Text(
-                  'Delete Account',
-                  style: TextStyle(
-                    fontWeight: FontWeight.bold,
-                    color: Colors.redAccent,
-                  ),
-                ),
-                onTap: _showDeleteAccountDialog,
-              ),
-              ListTile(
-                leading: const Icon(
-                  Icons.logout_rounded,
-                  size: 28,
-                  color: Colors.redAccent,
-                ),
-                title: const Text(
-                  'Log Out',
-                  style: TextStyle(
-                    fontWeight: FontWeight.bold,
-                    color: Colors.redAccent,
-                  ),
-                ),
-                onTap: () async {
-                  await FirestoreMethods().updateActiveStatus(false);
-                  await FirebaseAuth.instance.signOut();
-                  if (context.mounted) {
-                    Navigator.of(context).popUntil((route) => route.isFirst);
-                  }
-                },
-              ),
-              const SizedBox(height: 20),
-              // 🌟 FCM టెస్ట్ బటన్ (ఇది టెస్టింగ్ అయ్యాక తీసేయొచ్చు)
-              Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 20,
-                  vertical: 10,
-                ),
-                child: ElevatedButton(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: Colors.blueAccent,
-                    minimumSize: const Size(double.infinity, 50),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                  ),
-                  onPressed: () async {
-                    // 1. బటన్ నొక్కగానే ఒక చిన్న మెసేజ్ చూపిస్తాం
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        content: Text(
-                          "Notification Sent! యాప్ ని మినిమైజ్ చేయండి... ⏳",
-                        ),
-                        duration: Duration(seconds: 3),
-                      ),
-                    );
-
-                    // 2. మీ ఐడీకి మీరే నోటిఫికేషన్ పంపుకుంటున్నారు
-                    String currentUid = FirebaseAuth.instance.currentUser!.uid;
-                    await FcmSenderService.sendNotification(
-                      receiverId: currentUid,
-                      title: "టెస్టింగ్ బాస్! 🚀",
-                      body: "FCM పక్కాగా పనిచేస్తుంది!",
-                    );
-                  },
-                  child: const Text(
-                    "Test FCM Notification 🔔",
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 16,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                ),
-              ),
             ],
           );
         },
@@ -405,18 +358,125 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
-  Widget _buildSectionHeader(String title, Color iconColor) {
+  Widget _buildSectionTitle(String title, bool isDark) {
     return Padding(
-      padding: const EdgeInsets.only(left: 16, bottom: 10, top: 5),
+      padding: const EdgeInsets.only(left: 16, bottom: 8),
       child: Text(
         title.toUpperCase(),
-        style: TextStyle(
-          color: iconColor,
-          fontSize: 13,
-          fontWeight: FontWeight.bold,
-          letterSpacing: 1.2,
+        style: GoogleFonts.inter(
+          color: isDark ? Colors.grey.shade400 : Colors.grey.shade600,
+          fontSize: 12,
+          fontWeight: FontWeight.w600,
+          letterSpacing: 0.5,
         ),
       ),
+    );
+  }
+
+  Widget _buildSettingsGroup({
+    required Color cardColor,
+    required List<Widget> children,
+  }) {
+    return Container(
+      decoration: BoxDecoration(
+        color: cardColor,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: Colors.grey.withValues(alpha: 0.1), width: 1),
+      ),
+      child: Column(children: children),
+    );
+  }
+
+  Widget _buildDivider(bool isDark) {
+    return Divider(
+      height: 1,
+      color: isDark ? Colors.grey.shade800 : Colors.grey.shade200,
+      indent: 50,
+    );
+  }
+
+  Widget _buildSettingsTile({
+    required IconData icon,
+    required Color iconColor,
+    required String title,
+    Color? titleColor,
+    String? subtitle,
+    required Color textColor,
+    IconData? trailingIcon,
+    bool hideTrailing = false,
+    bool isLast = false,
+    required VoidCallback onTap,
+  }) {
+    return ListTile(
+      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
+      leading: Icon(icon, color: iconColor, size: 26),
+      title: Text(
+        title,
+        style: GoogleFonts.inter(
+          fontWeight: FontWeight.w500,
+          fontSize: 15,
+          color: titleColor ?? textColor,
+        ),
+      ),
+      subtitle: subtitle != null
+          ? Text(
+              subtitle,
+              style: GoogleFonts.inter(fontSize: 12, color: Colors.grey),
+            )
+          : null,
+      trailing: hideTrailing
+          ? null
+          : Icon(
+              trailingIcon ?? CupertinoIcons.chevron_right,
+              size: 16,
+              color: Colors.grey.shade400,
+            ),
+      onTap: onTap,
+      shape: isLast
+          ? const RoundedRectangleBorder(
+              borderRadius: BorderRadius.vertical(bottom: Radius.circular(16)),
+            )
+          : null,
+    );
+  }
+
+  Widget _buildSwitchTile({
+    required IconData icon,
+    required Color iconColor,
+    required String title,
+    String? subtitle,
+    required Color textColor,
+    required bool value,
+    bool isLast = false,
+    required ValueChanged<bool> onChanged,
+  }) {
+    return ListTile(
+      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
+      leading: Icon(icon, color: iconColor, size: 26),
+      title: Text(
+        title,
+        style: GoogleFonts.inter(
+          fontWeight: FontWeight.w500,
+          fontSize: 15,
+          color: textColor,
+        ),
+      ),
+      subtitle: subtitle != null
+          ? Text(
+              subtitle,
+              style: GoogleFonts.inter(fontSize: 12, color: Colors.grey),
+            )
+          : null,
+      trailing: CupertinoSwitch(
+        activeTrackColor: Colors.blueAccent,
+        value: value,
+        onChanged: onChanged,
+      ),
+      shape: isLast
+          ? const RoundedRectangleBorder(
+              borderRadius: BorderRadius.vertical(bottom: Radius.circular(16)),
+            )
+          : null,
     );
   }
 }

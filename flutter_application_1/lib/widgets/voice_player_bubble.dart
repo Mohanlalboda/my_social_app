@@ -1,7 +1,9 @@
 // lib/widgets/voice_player_bubble.dart
 
 import 'package:flutter/material.dart';
+import 'package:flutter/cupertino.dart'; // 🌟 iOS Icons
 import 'package:audioplayers/audioplayers.dart';
+import 'package:google_fonts/google_fonts.dart'; // 🌟 Premium Fonts
 
 class VoicePlayerBubble extends StatefulWidget {
   final String audioUrl;
@@ -28,9 +30,13 @@ class _VoicePlayerBubbleState extends State<VoicePlayerBubble> {
     super.initState();
     _audioPlayer = AudioPlayer();
 
-    // ఆడియో ప్లేయర్ ఈవెంట్స్ ఆలకించడం 🎧
-    _audioPlayer.onDurationChanged.listen((d) => setState(() => _duration = d));
-    _audioPlayer.onPositionChanged.listen((p) => setState(() => _position = p));
+    // 🌟 ఆడియో ప్లేయర్ ఈవెంట్స్ లాజిక్
+    _audioPlayer.onDurationChanged.listen((d) {
+      if (mounted) setState(() => _duration = d);
+    });
+    _audioPlayer.onPositionChanged.listen((p) {
+      if (mounted) setState(() => _position = p);
+    });
     _audioPlayer.onPlayerStateChanged.listen((state) {
       if (mounted) {
         setState(() => _isPlaying = state == PlayerState.playing);
@@ -48,50 +54,106 @@ class _VoicePlayerBubbleState extends State<VoicePlayerBubble> {
 
   @override
   void dispose() {
-    _audioPlayer.dispose(); // మెమరీ సేవ్ చేయడానికి ప్లేయర్ డిస్పోజ్ బాస్
+    _audioPlayer.dispose();
     super.dispose();
+  }
+
+  // 🌟 Time Format (ఉదా: 01:05)
+  String _formatDuration(Duration d) {
+    final minutes = d.inMinutes.remainder(60).toString().padLeft(2, '0');
+    final seconds = d.inSeconds.remainder(60).toString().padLeft(2, '0');
+    return "$minutes:$seconds";
   }
 
   @override
   Widget build(BuildContext context) {
+    final activeColor = widget.isMe ? Colors.white : Colors.blueAccent;
+    final inactiveColor = widget.isMe ? Colors.white38 : Colors.black12;
+    // 🌟 THE FIX: textColor ని ఇక్కడ మార్చి కింద వాడాము
+    final textColor = widget.isMe ? Colors.white70 : Colors.black54;
+
     return Container(
-      width: 200,
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      width: 240,
+      padding: const EdgeInsets.only(left: 4, right: 12, top: 8, bottom: 8),
       child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
         children: [
-          IconButton(
-            icon: Icon(
+          // 🌟 iOS Style Play/Pause Button
+          GestureDetector(
+            onTap: _togglePlay,
+            child: Icon(
               _isPlaying
-                  ? Icons.pause_circle_filled_rounded
-                  : Icons.play_circle_filled_rounded,
-              color: widget.isMe ? Colors.white : Colors.blueAccent,
-              size: 36,
+                  ? CupertinoIcons.pause_circle_fill
+                  : CupertinoIcons.play_circle_fill,
+              color: activeColor,
+              size: 38,
             ),
-            onPressed: _togglePlay,
           ),
+          const SizedBox(width: 4),
+
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
               children: [
-                LinearProgressIndicator(
-                  value: _duration.inMilliseconds > 0
-                      ? _position.inMilliseconds / _duration.inMilliseconds
-                      : 0.0,
-                  backgroundColor: widget.isMe
-                      ? Colors.white30
-                      : Colors.black12,
-                  valueColor: AlwaysStoppedAnimation<Color>(
-                    widget.isMe ? Colors.white : Colors.blueAccent,
+                // 🌟 స్మూత్ స్లైడర్ (Seeking కోసం)
+                SizedBox(
+                  height: 20,
+                  child: SliderTheme(
+                    data: SliderTheme.of(context).copyWith(
+                      trackHeight: 3,
+                      thumbShape: const RoundSliderThumbShape(
+                        enabledThumbRadius: 5,
+                      ),
+                      overlayShape: const RoundSliderOverlayShape(
+                        overlayRadius: 10,
+                      ),
+                      activeTrackColor: activeColor,
+                      inactiveTrackColor: inactiveColor,
+                      thumbColor: activeColor,
+                    ),
+                    child: Slider(
+                      min: 0,
+                      max: _duration.inSeconds.toDouble() > 0
+                          ? _duration.inSeconds.toDouble()
+                          : 1,
+                      value: _position.inSeconds.toDouble().clamp(
+                        0,
+                        _duration.inSeconds.toDouble() > 0
+                            ? _duration.inSeconds.toDouble()
+                            : 1,
+                      ),
+                      onChanged: (val) {
+                        _audioPlayer.seek(Duration(seconds: val.toInt()));
+                      },
+                    ),
                   ),
                 ),
-                const SizedBox(height: 4),
-                Text(
-                  _isPlaying
-                      ? "${_position.inMinutes}:${(_position.inSeconds % 60).toString().padLeft(2, '0')}"
-                      : "Voice Note 🎙️",
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: widget.isMe ? Colors.white70 : Colors.black54,
+
+                // 🌟 Time Display
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        _isPlaying || _position.inSeconds > 0
+                            ? _formatDuration(_position)
+                            : (_duration.inSeconds > 0
+                                  ? _formatDuration(_duration)
+                                  : "00:00"),
+                        style: GoogleFonts.inter(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w500,
+                          color: textColor, // 🌟 వాడేసాం
+                        ),
+                      ),
+                      Icon(
+                        CupertinoIcons.mic_fill,
+                        size: 12,
+                        color: textColor, // 🌟 ఇక్కడ కూడా వాడేసాం
+                      ),
+                    ],
                   ),
                 ),
               ],

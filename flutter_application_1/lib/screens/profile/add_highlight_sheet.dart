@@ -2,7 +2,9 @@
 
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/cupertino.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:google_fonts/google_fonts.dart';
 import '../../services/firestore_methods.dart';
 
 class AddHighlightSheet extends StatefulWidget {
@@ -18,10 +20,21 @@ class _AddHighlightSheetState extends State<AddHighlightSheet> {
   final List<File> _selectedMedias = [];
   bool _isLoading = false;
 
+  final LinearGradient _instaGradient = const LinearGradient(
+    colors: [
+      Color(0xFF833AB4),
+      Color(0xFFE1306C),
+      Color(0xFFF56040),
+      Color(0xFFFFDC80),
+    ],
+    begin: Alignment.topRight,
+    end: Alignment.bottomLeft,
+  );
+
   Future<void> _pickCoverImage() async {
     final pickedFile = await ImagePicker().pickImage(
       source: ImageSource.gallery,
-      imageQuality: 50,
+      imageQuality: 60,
     );
     if (pickedFile != null) {
       setState(() => _coverImage = File(pickedFile.path));
@@ -30,7 +43,7 @@ class _AddHighlightSheetState extends State<AddHighlightSheet> {
 
   Future<void> _pickMultipleMedia() async {
     final List<XFile> pickedFiles = await ImagePicker().pickMultipleMedia(
-      imageQuality: 70,
+      imageQuality: 75,
     );
     if (pickedFiles.isNotEmpty) {
       setState(() {
@@ -54,6 +67,7 @@ class _AddHighlightSheetState extends State<AddHighlightSheet> {
           content: Text(
             "Cover Image, Title, and at least 1 Photo are required! ⚠️",
           ),
+          backgroundColor: Colors.orangeAccent,
         ),
       );
       return;
@@ -97,174 +111,341 @@ class _AddHighlightSheetState extends State<AddHighlightSheet> {
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final bgColor = isDark ? const Color(0xFF1C1C1E) : Colors.white;
+    final textColor = isDark ? Colors.white : Colors.black;
 
-    // 🌟 THE FIX: కీబోర్డ్ ఓవర్‌ఫ్లో రాకుండా పర్ఫెక్ట్ స్క్రోలింగ్ స్ట్రక్చర్!
     return Container(
+      decoration: BoxDecoration(
+        color: bgColor,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+      ),
       padding: EdgeInsets.only(
         bottom: MediaQuery.of(context).viewInsets.bottom,
       ),
       child: SingleChildScrollView(
         padding: const EdgeInsets.only(
-          top: 20,
-          left: 16,
-          right: 16,
-          bottom: 20,
+          top: 16,
+          left: 20,
+          right: 20,
+          bottom: 30,
         ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Container(
-              width: 40,
-              height: 4,
-              decoration: BoxDecoration(
-                color: Colors.grey,
-                borderRadius: BorderRadius.circular(10),
-              ),
-            ),
-            const SizedBox(height: 15),
-            const Text(
-              'Create New Highlight ✨',
-              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
-            ),
-            const Divider(),
-            const SizedBox(height: 10),
-
-            GestureDetector(
-              onTap: _pickCoverImage,
-              child: Column(
-                children: [
-                  Container(
-                    width: 80,
-                    height: 80,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      border: Border.all(color: Colors.blueAccent, width: 2),
-                      color: isDark ? Colors.grey[800] : Colors.grey[200],
-                      image: _coverImage != null
-                          ? DecorationImage(
-                              image: FileImage(_coverImage!),
-                              fit: BoxFit.cover,
-                            )
-                          : null,
-                    ),
-                    child: _coverImage == null
-                        ? const Icon(
-                            Icons.add_a_photo,
-                            color: Colors.grey,
-                            size: 30,
-                          )
-                        : null,
-                  ),
-                  const SizedBox(height: 8),
-                  const Text(
-                    "Add Cover",
-                    style: TextStyle(
-                      color: Colors.blueAccent,
-                      fontWeight: FontWeight.bold,
-                      fontSize: 12,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 20),
-
-            TextField(
-              controller: _titleController,
-              decoration: InputDecoration(
-                labelText: "Highlight Title",
-                hintText: "E.g., Goa Trip, Family, etc.",
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
+            // 🌟 1. Drag Handle & Header
+            Center(
+              child: Container(
+                width: 45,
+                height: 5,
+                decoration: BoxDecoration(
+                  color: Colors.grey.withValues(alpha: 0.5),
+                  borderRadius: BorderRadius.circular(10),
                 ),
-                prefixIcon: const Icon(Icons.title),
               ),
             ),
             const SizedBox(height: 20),
-
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 Text(
-                  "Selected Media (${_selectedMedias.length})",
-                  style: const TextStyle(
-                    fontWeight: FontWeight.bold,
-                    fontSize: 14,
+                  'New Highlight ✨',
+                  style: GoogleFonts.inter(
+                    fontWeight: FontWeight.w700,
+                    fontSize: 18,
+                    color: textColor,
                   ),
                 ),
-                TextButton.icon(
-                  onPressed: _pickMultipleMedia,
-                  icon: const Icon(Icons.add_photo_alternate),
-                  label: const Text("Add Media"),
+                GestureDetector(
+                  onTap: () => Navigator.pop(context),
+                  child: Container(
+                    padding: const EdgeInsets.all(6),
+                    decoration: BoxDecoration(
+                      color: Colors.grey.withValues(alpha: 0.2),
+                      shape: BoxShape.circle,
+                    ),
+                    child: Icon(
+                      CupertinoIcons.clear,
+                      size: 16,
+                      color: textColor,
+                    ),
+                  ),
                 ),
               ],
             ),
+            const SizedBox(height: 25),
 
-            if (_selectedMedias.isNotEmpty)
-              SizedBox(
-                height: 100,
-                child: ListView.builder(
-                  scrollDirection: Axis.horizontal,
-                  itemCount: _selectedMedias.length,
-                  itemBuilder: (context, index) {
-                    return Stack(
-                      children: [
-                        Container(
-                          margin: const EdgeInsets.only(right: 10, top: 10),
-                          width: 70,
-                          height: 90,
-                          decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(8),
-                            image: DecorationImage(
-                              image: FileImage(_selectedMedias[index]),
-                              fit: BoxFit.cover,
-                            ),
+            // 🌟 2. Cover Image Selector (Insta Ring Effect)
+            Center(
+              child: GestureDetector(
+                onTap: _pickCoverImage,
+                child: Column(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(3.5),
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        gradient: _coverImage != null ? _instaGradient : null,
+                        color: _coverImage == null
+                            ? Colors.grey.withValues(alpha: 0.2)
+                            : null,
+                      ),
+                      child: Container(
+                        padding: const EdgeInsets.all(3),
+                        decoration: BoxDecoration(
+                          color: bgColor,
+                          shape: BoxShape.circle,
+                        ),
+                        child: CircleAvatar(
+                          radius: 42,
+                          backgroundColor: isDark
+                              ? Colors.grey.shade900
+                              : Colors.grey.shade200,
+                          backgroundImage: _coverImage != null
+                              ? FileImage(_coverImage!)
+                              : null,
+                          child: _coverImage == null
+                              ? Icon(
+                                  CupertinoIcons.camera_fill,
+                                  color: Colors.grey.shade500,
+                                  size: 30,
+                                )
+                              : null,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Text(
+                      "Edit Cover",
+                      style: GoogleFonts.inter(
+                        color: Colors.blueAccent,
+                        fontWeight: FontWeight.w600,
+                        fontSize: 13,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 25),
+
+            // 🌟 3. Premium Text Field
+            Text(
+              "Highlight Title",
+              style: GoogleFonts.inter(
+                fontWeight: FontWeight.w600,
+                fontSize: 14,
+                color: Colors.grey.shade600,
+              ),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _titleController,
+              style: GoogleFonts.inter(
+                fontSize: 15,
+                color: textColor,
+                fontWeight: FontWeight.w500,
+              ),
+              decoration: InputDecoration(
+                hintText: "Highlights...",
+                hintStyle: TextStyle(color: Colors.grey.shade500),
+                filled: true,
+                fillColor: isDark ? Colors.black : Colors.grey.shade100,
+                prefixIcon: Icon(
+                  CupertinoIcons.pencil_outline,
+                  color: Colors.grey.shade500,
+                ),
+                contentPadding: const EdgeInsets.symmetric(vertical: 14),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: BorderSide.none,
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: const BorderSide(
+                    color: Colors.blueAccent,
+                    width: 1,
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 25),
+
+            // 🌟 4. Horizontal Media Selector
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  "Selected Stories (${_selectedMedias.length})",
+                  style: GoogleFonts.inter(
+                    fontWeight: FontWeight.w600,
+                    fontSize: 14,
+                    color: Colors.grey.shade600,
+                  ),
+                ),
+                if (_selectedMedias.isNotEmpty)
+                  GestureDetector(
+                    onTap: _pickMultipleMedia,
+                    child: Text(
+                      "+ Add More",
+                      style: GoogleFonts.inter(
+                        color: Colors.blueAccent,
+                        fontWeight: FontWeight.w600,
+                        fontSize: 13,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 10),
+
+            SizedBox(
+              height: 110,
+              child: ListView.builder(
+                scrollDirection: Axis.horizontal,
+                physics: const BouncingScrollPhysics(),
+                itemCount: _selectedMedias.isEmpty
+                    ? 1
+                    : _selectedMedias.length + 1,
+                itemBuilder: (context, index) {
+                  // 🌟 Add Button Tile inside the list
+                  if (index == 0 && _selectedMedias.isEmpty) {
+                    return GestureDetector(
+                      onTap: _pickMultipleMedia,
+                      child: Container(
+                        width: 80,
+                        height: 110,
+                        decoration: BoxDecoration(
+                          color: isDark
+                              ? Colors.grey.shade900
+                              : Colors.grey.shade100,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: Colors.grey.withValues(alpha: 0.3),
+                            style: BorderStyle.solid,
                           ),
                         ),
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(
+                              CupertinoIcons.plus_circle_fill,
+                              color: Colors.grey.shade400,
+                              size: 28,
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              "Add",
+                              style: GoogleFonts.inter(
+                                color: Colors.grey.shade500,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  }
+
+                  // If we are at the last index and there are media, show Add Button
+                  if (index == _selectedMedias.length) {
+                    return GestureDetector(
+                      onTap: _pickMultipleMedia,
+                      child: Container(
+                        margin: const EdgeInsets.only(left: 10),
+                        width: 80,
+                        height: 110,
+                        decoration: BoxDecoration(
+                          color: isDark
+                              ? Colors.grey.shade900
+                              : Colors.grey.shade100,
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Center(
+                          child: Icon(
+                            CupertinoIcons.plus,
+                            color: Colors.grey.shade500,
+                            size: 28,
+                          ),
+                        ),
+                      ),
+                    );
+                  }
+
+                  // 🌟 Media Tile
+                  return Container(
+                    margin: const EdgeInsets.only(right: 10),
+                    width: 80,
+                    height: 110,
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(12),
+                          child: Image.file(
+                            _selectedMedias[index],
+                            fit: BoxFit.cover,
+                          ),
+                        ),
+                        // 🌟 Glassmorphism Close Button
                         Positioned(
-                          top: 0,
-                          right: 0,
+                          top: 4,
+                          right: 4,
                           child: GestureDetector(
                             onTap: () => _removeMedia(index),
-                            child: const CircleAvatar(
-                              radius: 12,
-                              backgroundColor: Colors.redAccent,
-                              child: Icon(
-                                Icons.close,
-                                size: 14,
+                            child: Container(
+                              padding: const EdgeInsets.all(4),
+                              decoration: BoxDecoration(
+                                color: Colors.black.withValues(alpha: 0.6),
+                                shape: BoxShape.circle,
+                              ),
+                              child: const Icon(
+                                CupertinoIcons.clear,
+                                size: 12,
                                 color: Colors.white,
                               ),
                             ),
                           ),
                         ),
                       ],
-                    );
-                  },
-                ),
+                    ),
+                  );
+                },
               ),
+            ),
+            const SizedBox(height: 30),
 
-            const SizedBox(height: 25),
-
-            _isLoading
-                ? const CircularProgressIndicator()
-                : ElevatedButton(
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: Colors.blueAccent,
-                      minimumSize: const Size(double.infinity, 50),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                    ),
-                    onPressed: _saveHighlight,
-                    child: const Text(
-                      'Save Highlight',
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontWeight: FontWeight.bold,
-                        fontSize: 16,
-                      ),
-                    ),
+            // 🌟 5. Premium Action Button
+            SizedBox(
+              width: double.infinity,
+              height: 50,
+              child: ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor:
+                      _selectedMedias.isNotEmpty &&
+                          _coverImage != null &&
+                          _titleController.text.isNotEmpty
+                      ? Colors.blueAccent
+                      : Colors.grey.shade400,
+                  elevation: 0,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
                   ),
+                ),
+                onPressed: _isLoading ? null : _saveHighlight,
+                child: _isLoading
+                    ? const CupertinoActivityIndicator(color: Colors.white)
+                    : Text(
+                        'Add Highlight ✨',
+                        style: GoogleFonts.inter(
+                          color: Colors.white,
+                          fontWeight: FontWeight.w600,
+                          fontSize: 15,
+                        ),
+                      ),
+              ),
+            ),
           ],
         ),
       ),

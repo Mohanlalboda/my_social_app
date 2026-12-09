@@ -1,11 +1,26 @@
 // lib/screens/home/text_story_screen.dart
 
 import 'package:flutter/material.dart';
+import 'package:flutter/cupertino.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../../services/firestore_methods.dart';
 
 class TextStoryScreen extends StatefulWidget {
-  const TextStoryScreen({super.key});
+  // 🌟 BUSINESS AD PARAMETERS
+  final bool isBusinessAd;
+  final String commerceType;
+  final String commerceTitle;
+  final String commerceLink;
+  final String offerTag;
+
+  const TextStoryScreen({
+    super.key,
+    this.isBusinessAd = false,
+    this.commerceType = 'link',
+    this.commerceTitle = '',
+    this.commerceLink = '',
+    this.offerTag = '',
+  });
 
   @override
   State<TextStoryScreen> createState() => _TextStoryScreenState();
@@ -13,37 +28,32 @@ class TextStoryScreen extends StatefulWidget {
 
 class _TextStoryScreenState extends State<TextStoryScreen> {
   final TextEditingController _textController = TextEditingController();
+
   bool _isLoading = false;
 
-  // 🎨 1. బాస్ కోరుకున్న బ్యూటిఫుల్ గ్రేడియంట్ బ్యాక్‌గ్రౌండ్స్ లిస్ట్
   final List<List<Color>> _gradients = [
-    [
-      const Color(0xFF833AB4),
-      const Color(0xFFFD1D1D),
-      const Color(0xFFF56040),
-    ], // Instagram Classic
-    [Colors.purple, Colors.deepPurple, Colors.blue],
+    [const Color(0xFF833AB4), const Color(0xFFFD1D1D), const Color(0xFFF56040)],
+    [Colors.purple, Colors.deepPurple, Colors.indigo],
     [Colors.teal, Colors.green, Colors.lightGreen],
     [Colors.deepOrange, Colors.orange, Colors.amber],
-    [const Color(0xFF00c6ff), const Color(0xFF0072ff)], // Neon Blue
-    [Colors.black, Colors.grey[900]!, Colors.black87], // Dark Luxury
+    [const Color(0xFF00c6ff), const Color(0xFF0072ff)],
+    [Colors.black, Colors.grey.shade900, Colors.black87],
   ];
   int _selectedGradientIndex = 0;
 
-  // 🔤 2. స్టోరీ కోసం డిఫరెంట్ ప్రీమియం ఫాంట్స్ లిస్ట్ బాస్
   final List<TextStyle> _fontStyles = [
     GoogleFonts.poppins(
-      fontSize: 24,
+      fontSize: 28,
       fontWeight: FontWeight.bold,
       color: Colors.white,
     ),
-    GoogleFonts.lobster(fontSize: 28, color: Colors.white),
+    GoogleFonts.lobster(fontSize: 32, color: Colors.white),
     GoogleFonts.dancingScript(
-      fontSize: 30,
+      fontSize: 36,
       fontWeight: FontWeight.bold,
       color: Colors.white,
     ),
-    GoogleFonts.bungee(fontSize: 22, color: Colors.white),
+    GoogleFonts.bungee(fontSize: 26, color: Colors.white),
   ];
   int _selectedFontIndex = 0;
 
@@ -53,35 +63,35 @@ class _TextStoryScreenState extends State<TextStoryScreen> {
     super.dispose();
   }
 
-  // 🚀 టెక్స్ట్ స్టోరీని బ్యాకెండ్‌లోకి పంపించే అల్టిమేట్ మెథడ్ బాస్
   void _publishTextStory() async {
     String text = _textController.text.trim();
+
     if (text.isEmpty) return;
 
     setState(() => _isLoading = true);
 
-    // ఇక్కడ మనం ఎంచుకున్న గ్రేడియంట్ కలర్స్‌ను స్ట్రింగ్ ఫార్మాట్‌లోకి మార్చి పంపుతాం బాస్
     String bgColorsString = _gradients[_selectedGradientIndex]
         .map((c) => c.toARGB32().toRadixString(16))
         .join(',');
 
-    // ఫాంట్ ఇండెక్స్‌ను కూడా టెక్స్ట్‌తో పాటు లేదా విడిగా ట్రాక్ చేయవచ్చు
+    String combinedData = "$text|$bgColorsString|$_selectedFontIndex";
+
     String res = await FirestoreMethods().uploadStory(
       null,
       "text",
-      "$text|$bgColorsString|$_selectedFontIndex", // టెక్స్ట్, కలర్స్, ఫాంట్‌లను ఒకే స్ట్రింగ్‌గా ప్యాక్ చేసాం బాస్!
+      combinedData,
+      // 🌟 Passing Business Parameters
+      isBusinessAd: widget.isBusinessAd,
+      commerceType: widget.commerceType,
+      commerceTitle: widget.commerceTitle,
+      commerceLink: widget.commerceLink,
+      offerTag: widget.offerTag,
     );
 
     if (!mounted) return;
     setState(() => _isLoading = false);
 
     if (res == "success") {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text("Text status shared successfully! 🎉"),
-          backgroundColor: Colors.green,
-        ),
-      );
       Navigator.pop(context);
     } else {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -96,7 +106,6 @@ class _TextStoryScreenState extends State<TextStoryScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      // 📱 పూర్తి స్క్రీన్ గ్రేడియంట్ బ్యాక్‌గ్రౌండ్ బాస్
       body: AnimatedContainer(
         duration: const Duration(milliseconds: 300),
         decoration: BoxDecoration(
@@ -109,7 +118,6 @@ class _TextStoryScreenState extends State<TextStoryScreen> {
         child: SafeArea(
           child: Column(
             children: [
-              // 🎛️ టాప్ యాక్షన్ బార్ (Close, Font Switch, Colors Switch)
               Padding(
                 padding: const EdgeInsets.symmetric(
                   horizontal: 16.0,
@@ -118,98 +126,148 @@ class _TextStoryScreenState extends State<TextStoryScreen> {
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    IconButton(
-                      icon: const Icon(
-                        Icons.close_rounded,
-                        color: Colors.white,
-                        size: 28,
+                    GestureDetector(
+                      onTap: () => Navigator.pop(context),
+                      child: Container(
+                        padding: const EdgeInsets.all(8),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.3),
+                          shape: BoxShape.circle,
+                        ),
+                        child: const Icon(
+                          CupertinoIcons.clear,
+                          color: Colors.white,
+                          size: 20,
+                        ),
                       ),
-                      onPressed: () => Navigator.pop(context),
                     ),
-                    Row(
-                      children: [
-                        // 🔤 ఫాంట్ మార్చే బటన్
-                        IconButton(
-                          icon: const Icon(
-                            Icons.font_download_outlined,
-                            color: Colors.white,
-                            size: 26,
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 6,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.3),
+                        borderRadius: BorderRadius.circular(20),
+                      ),
+                      child: Row(
+                        children: [
+                          GestureDetector(
+                            onTap: () => setState(
+                              () => _selectedFontIndex =
+                                  (_selectedFontIndex + 1) % _fontStyles.length,
+                            ),
+                            child: const Icon(
+                              CupertinoIcons.textformat,
+                              color: Colors.white,
+                              size: 24,
+                            ),
                           ),
-                          onPressed: () {
-                            setState(() {
-                              _selectedFontIndex =
-                                  (_selectedFontIndex + 1) % _fontStyles.length;
-                            });
-                          },
-                        ),
-                        const SizedBox(width: 10),
-                        // 🎨 బ్యాక్‌గ్రౌండ్ మార్చే బటన్
-                        IconButton(
-                          icon: const Icon(
-                            Icons.palette_outlined,
-                            color: Colors.white,
-                            size: 26,
-                          ),
-                          onPressed: () {
-                            setState(() {
-                              _selectedGradientIndex =
+                          const SizedBox(width: 16),
+                          GestureDetector(
+                            onTap: () => setState(
+                              () => _selectedGradientIndex =
                                   (_selectedGradientIndex + 1) %
-                                  _gradients.length;
-                            });
-                          },
-                        ),
-                      ],
+                                  _gradients.length,
+                            ),
+                            child: const Icon(
+                              CupertinoIcons.color_filter,
+                              color: Colors.white,
+                              size: 26,
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   ],
                 ),
               ),
 
-              // ✍️ సెంటర్ టెక్స్ట్ ఇన్‌పుట్ ఏరియా బాస్
               Expanded(
                 child: Center(
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 30.0),
-                    child: TextField(
-                      controller: _textController,
-                      maxLines: null,
-                      textAlign: TextAlign.center,
-                      keyboardType: TextInputType.multiline,
-                      autofocus: true,
-                      cursorColor: Colors.white,
-                      style:
-                          _fontStyles[_selectedFontIndex], // డైనమిక్ ఫాంట్ స్టైల్ బాస్
-                      decoration: const InputDecoration(
-                        hintText: 'Type your Tanda status... ✍️',
-                        hintStyle: TextStyle(
-                          color: Colors.white60,
-                          fontSize: 22,
+                  child: SingleChildScrollView(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 30.0),
+                      child: TextField(
+                        controller: _textController,
+                        maxLines: null,
+                        textAlign: TextAlign.center,
+                        keyboardType: TextInputType.multiline,
+                        autofocus: true,
+                        cursorColor: Colors.white,
+                        style: _fontStyles[_selectedFontIndex],
+                        decoration: InputDecoration(
+                          hintText: widget.isBusinessAd
+                              ? 'Write your offer here...'
+                              : 'Tap to type...',
+                          hintStyle: GoogleFonts.inter(
+                            color: Colors.white.withValues(alpha: 0.6),
+                            fontSize: 24,
+                            fontWeight: FontWeight.w600,
+                          ),
+                          border: InputBorder.none,
                         ),
-                        border: InputBorder.none,
                       ),
                     ),
                   ),
                 ),
               ),
 
-              // 🚀 బాటమ్ పబ్లిష్ బటన్
               Padding(
-                padding: const EdgeInsets.all(20.0),
+                padding: EdgeInsets.only(
+                  bottom: MediaQuery.of(context).viewInsets.bottom > 0
+                      ? 10
+                      : 20,
+                  right: 16,
+                ),
                 child: Align(
                   alignment: Alignment.bottomRight,
                   child: _isLoading
-                      ? const CircularProgressIndicator(color: Colors.white)
-                      : FloatingActionButton.extended(
-                          backgroundColor: Colors.white,
-                          onPressed: _publishTextStory,
-                          icon: const Icon(
-                            Icons.send_rounded,
-                            color: Colors.blueAccent,
+                      ? const Padding(
+                          padding: EdgeInsets.all(16.0),
+                          child: CupertinoActivityIndicator(
+                            color: Colors.white,
                           ),
-                          label: const Text(
-                            'Share Status',
-                            style: TextStyle(
-                              color: Colors.blueAccent,
-                              fontWeight: FontWeight.bold,
+                        )
+                      : GestureDetector(
+                          onTap: _publishTextStory,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 20,
+                              vertical: 12,
+                            ),
+                            decoration: BoxDecoration(
+                              color: widget.isBusinessAd
+                                  ? Colors.orangeAccent
+                                  : Colors.white,
+                              borderRadius: BorderRadius.circular(30),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  widget.isBusinessAd
+                                      ? 'Pay 20 🪙 & Publish Ad'
+                                      : 'Share',
+                                  style: GoogleFonts.inter(
+                                    color: widget.isBusinessAd
+                                        ? Colors.white
+                                        : Colors.black,
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 16,
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                                Icon(
+                                  widget.isBusinessAd
+                                      ? CupertinoIcons.speaker_2_fill
+                                      : CupertinoIcons.paperplane_fill,
+                                  color: widget.isBusinessAd
+                                      ? Colors.white
+                                      : Colors.black,
+                                  size: 18,
+                                ),
+                              ],
                             ),
                           ),
                         ),

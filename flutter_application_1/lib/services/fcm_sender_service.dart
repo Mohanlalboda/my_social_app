@@ -1,3 +1,5 @@
+// lib/services/fcm_sender_service.dart
+
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'package:googleapis_auth/auth_io.dart' as auth;
@@ -6,7 +8,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 
 class FcmSenderService {
-  // 🌟 .env నుండి టోకెన్ జనరేట్ చేసే మెథడ్
   static Future<String> _getAccessToken() async {
     final serviceAccountJson = {
       "type": "service_account",
@@ -41,7 +42,58 @@ class FcmSenderService {
 
   static String get projectId => dotenv.env['FIREBASE_PROJECT_ID'] ?? "";
 
-  // 1. సాధారణ నోటిఫికేషన్ (Likes, Comments, Follows)
+  // 🌟 1. ADMIN NOTIFICATIONS (WITH DATA PAYLOAD FOR SCREEN ROUTING)
+  static Future<bool> sendNotificationToTopic({
+    required String topic,
+    required String title,
+    required String body,
+  }) async {
+    try {
+      final accessToken = await _getAccessToken();
+      final endpoint =
+          'https://fcm.googleapis.com/v1/projects/$projectId/messages:send';
+
+      final response = await http.post(
+        Uri.parse(endpoint),
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': 'Bearer $accessToken',
+        },
+        body: jsonEncode({
+          'message': {
+            'topic': topic,
+            'notification': {'title': title, 'body': body},
+            'android': {
+              'priority': 'high',
+              'notification': {
+                'channel_id': 'high_importance_channel',
+                'sound': 'default',
+              },
+            },
+            // 🌟 ఈ డేటా ఉండటం వల్లే స్క్రీన్ కి రౌట్ అవుతుంది
+            'data': {
+              'type': 'admin_announcement',
+              'title': title,
+              'body': body,
+              'click_action': 'FLUTTER_NOTIFICATION_CLICK',
+            },
+          },
+        }),
+      );
+
+      if (response.statusCode == 200) {
+        debugPrint("✅ Admin Notification Sent Successfully!");
+        return true;
+      } else {
+        debugPrint("❌ Failed to Send: ${response.body}");
+        return false;
+      }
+    } catch (e) {
+      debugPrint("❌ Admin Notification Error: $e");
+      return false;
+    }
+  }
+
   static Future<void> sendNotification({
     required String receiverId,
     required String title,
@@ -73,7 +125,7 @@ class FcmSenderService {
             'android': {
               'priority': 'high',
               'notification': {
-                'channel_id': 'super_high_importance_channel',
+                'channel_id': 'high_importance_channel',
                 'sound': 'default',
               },
             },
@@ -86,7 +138,6 @@ class FcmSenderService {
     }
   }
 
-  // 2. కాలింగ్ నోటిఫికేషన్
   static Future<void> sendCallNotification({
     required String receiverId,
     required String callerName,
@@ -134,7 +185,6 @@ class FcmSenderService {
     }
   }
 
-  // 3. కాల్ ఎండ్ సిగ్నల్
   static Future<void> sendEndCallSignal({
     required String receiverId,
     required String channelId,
